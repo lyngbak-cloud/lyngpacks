@@ -1,14 +1,14 @@
-.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-ruby-node-build test-port-detection-pull test-nodejs test-python test-go test-rust test-dotnet clean install
+.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-ruby-node-build test-nodejs test-python test-go test-rust test-dotnet clean install
 
 # Variables
-REGISTRY ?= miget
-IMAGE_NAME ?= migetpacks
-IMAGE_TAG ?= 0.0.284
+REGISTRY ?= lyngbak
+IMAGE_NAME ?= lyngpacks
+IMAGE_TAG ?= 0.0.296
 PLATFORMS ?= linux/amd64,linux/arm64
 FULL_IMAGE = $(REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG)
 
 help:
-	@echo "migetpacks - Auto-detecting Buildpacks for Container Images"
+	@echo "lyngpacks - Auto-detecting Buildpacks for Container Images"
 	@echo ""
 	@echo "Available targets:"
 	@echo "  make build                - Build the builder container image"
@@ -65,6 +65,10 @@ test-build-meta:
 	@echo "Running build-metadata helper tests..."
 	./test/test-build-meta.sh
 
+test-php:
+	@echo "Running PHP build tests..."
+	./test/test-php.sh
+
 test-inject-env:
 	@echo "Running custom env injection tests..."
 	./test/test-inject-env.sh
@@ -73,13 +77,17 @@ test-build-retry:
 	@echo "Running registry retry tests..."
 	./test/test-build-retry.sh
 
+test-branding:
+	@echo "Running branding tests..."
+	./test/test-branding.sh
+
+test-detect-ports:
+	@echo "Running port detection tests..."
+	./test/test-detect-ports.sh
+
 test-ruby-node-build:
 	@echo "Running Ruby secondary Node.js build tests..."
 	./test/test-ruby-node-build.sh
-
-test-port-detection-pull:
-	@echo "Running port detection pull tests..."
-	./test/test-port-detection-pull.sh
 
 test-nodejs:
 	@echo "Testing Node.js build..."
@@ -126,7 +134,7 @@ test-dotnet:
 		-e OUTPUT_IMAGE=test-dotnet:latest \
 		$(FULL_IMAGE)
 
-test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-ruby-node-build test-port-detection-pull
+test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-ruby-node-build
 	@echo "All tests passed ✓"
 
 clean:
