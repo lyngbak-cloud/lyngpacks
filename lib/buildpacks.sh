@@ -147,6 +147,7 @@ buildpack_generate_deps() {
       cat >> "$dockerfile" <<EOF
 # Node.js: environment and lockfiles for layer caching
 ENV NODE_OPTIONS="${node_options}"
+ENV pnpm_config_strict_dep_builds=false
 COPY package.json ${lockfile} ./
 EOF
       if [ "$USE_CACHE_MOUNTS" = "true" ]; then

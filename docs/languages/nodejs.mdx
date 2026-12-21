@@ -85,6 +85,8 @@ ENV NODE_ENV=production
 | yarn | `yarn install --frozen-lockfile` | `yarn install --production --frozen-lockfile --ignore-scripts` |
 | pnpm | `pnpm install --frozen-lockfile` | `pnpm prune --prod` |
 
+pnpm runs a dependency's build script only when the project approves it. A script that is not approved is skipped with a warning, and the build goes on.
+
 ### Build Script
 
 If `package.json` contains a `"build"` script, it is automatically executed after dependency installation. You can override this with the `BUILD_COMMAND` environment variable.

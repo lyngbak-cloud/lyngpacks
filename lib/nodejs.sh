@@ -95,6 +95,8 @@ nodejs_generate_builder() {
 # Copy package files first for layer caching (npm install cached if lockfiles unchanged)
 COPY package.json package-lock.json* yarn.lock* pnpm-lock.yaml* ./
 ENV NPM_CONFIG_LOGLEVEL=error
+# pnpm 11 and later fail the install when a dependency's build script is not approved; pnpm 10 only warned
+ENV pnpm_config_strict_dep_builds=false
 ENV NODE_VERBOSE=false
 ENV NODE_OPTIONS="${node_options}"
 EOF
