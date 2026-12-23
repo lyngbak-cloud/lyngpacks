@@ -101,13 +101,10 @@ For a Node.js app with version `20` detected from `.nvmrc`, Lyngpacks generates:
 FROM node:20 AS builder
 WORKDIR /build
 
-# Dependencies first (cached when lockfile unchanged)
-COPY package.json package-lock.json ./
-RUN npm ci
-
-# Source code (changes frequently)
 COPY . .
-RUN npm run build && npm prune --production
+RUN npm ci --include=dev \
+    && NODE_ENV=production npm run build \
+    && npm prune --omit=dev --include=prod
 
 # Cleanup dev/test files
 RUN rm -rf .git .github test tests spec __tests__ coverage .nyc_output .cache
@@ -135,7 +132,7 @@ Step 3: COPY source code   → Changes frequently → Rebuilt
 Step 4: RUN build + prune  → Depends on Step 3  → Rebuilt
 ```
 
-This means that when only your source code changes (the common case), dependency installation is skipped entirely.
+This means that when only your source code changes (the common case), dependency installation is skipped entirely. Node.js is the exception: install, build and prune share one layer, because pruning across layers is slow on overlayfs (see the Node.js page).
 
 ### Custom Environment Variables
 

@@ -71,10 +71,8 @@ Every generated Dockerfile uses multi-stage builds to separate build dependencie
 # Stage 1: Builder (has compilers, dev tools, build deps)
 FROM node:20 AS builder
 WORKDIR /build
-COPY package.json package-lock.json ./
-RUN npm ci
 COPY . .
-RUN npm run build && npm prune --production
+RUN npm ci --include=dev && npm run build && npm prune --omit=dev --include=prod
 
 # Stage 2: Runtime (minimal, no build tools)
 FROM node:20-slim
@@ -130,16 +128,16 @@ Dockerfiles are generated with optimized layer ordering to maximize cache hits:
 
 ```dockerfile
 # Layer 1: Dependency manifest (changes rarely)
-COPY package.json package-lock.json ./
+COPY requirements.txt ./
 
 # Layer 2: Install dependencies (CACHED if manifest unchanged)
-RUN npm ci
+RUN pip install -r requirements.txt
 
 # Layer 3: Source code (changes frequently)
 COPY . .
 
 # Layer 4: Build (runs when source changes)
-RUN npm run build
+RUN python manage.py collectstatic --noinput
 ```
 
 | Scenario | Layer 2 (install) | Layer 4 (build) |
