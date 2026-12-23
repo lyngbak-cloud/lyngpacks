@@ -36,7 +36,7 @@ The JDK version used for compilation and runtime is read from:
 | Source | Example |
 |--------|---------|
 | `system.properties` | `java.runtime.version=21` |
-| Default | `25` |
+| Default | `21` |
 
 ## Build Process
 
@@ -137,7 +137,7 @@ Docker Hardened Images are supported for Kotlin builds.
 
 ### DHI Notes
 
-- Java version is read from `system.properties` (`java.runtime.version`), defaulting to 25.
+- Java version is read from `system.properties` (`java.runtime.version`), defaulting to 21.
 - Eclipse Temurin DHI JDK images include the JDK but Gradle must be available (via wrapper or system install).
 - Runtime images are distroless (no shell).
 - The `nonroot` user is used instead of the `miget` user.

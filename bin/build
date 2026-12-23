@@ -1490,7 +1490,7 @@ if [ "$USE_DHI" = "true" ]; then
       ;;
     kotlin)
       # Detect Java major version from system.properties
-      KOTLIN_JAVA_MAJOR="25"
+      KOTLIN_JAVA_MAJOR="21"
       if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
         DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_JAVA" ]; then
@@ -1622,7 +1622,7 @@ else
       ;;
     kotlin)
       # Detect Java major version from system.properties
-      KOTLIN_JAVA_MAJOR="25"
+      KOTLIN_JAVA_MAJOR="21"
       if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
         DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_JAVA" ]; then
