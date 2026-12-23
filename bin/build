@@ -230,15 +230,16 @@ fi
 # Build cache flags for BuildKit
 # NO_CACHE=true: force fresh build (--no-cache), skip cache-from, but still export to cache-to
 CACHE_FLAGS=""
-if [ -n "$S3_CACHE_BUCKET" ] && [ -n "$S3_CACHE_ENDPOINT" ] && [ -n "$AWS_ACCESS_KEY_ID" ] && [ -n "$AWS_SECRET_ACCESS_KEY" ]; then
+if [ -n "$S3_CACHE_BUCKET" ] && [ -n "$S3_CACHE_ENDPOINT" ] && [ -n "$AWS_ACCESS_KEY_ID" ] && [ -n "$AWS_SECRET_ACCESS_KEY" ] && [ -n "$CACHE_KEY" ]; then
   # S3 cache backend (for concurrent builds, use_path_style for rook-ceph/minio)
   S3_REGION="${S3_CACHE_REGION:-us-east-1}"
+  S3_CACHE_PREFIX="buildkit/${CACHE_KEY}/"
   if [ "${NO_CACHE:-false}" = "true" ]; then
     # Fresh build: --no-cache + export only (no import)
-    CACHE_FLAGS="--no-cache --cache-to type=s3,region=${S3_REGION},bucket=${S3_CACHE_BUCKET},endpoint_url=${S3_CACHE_ENDPOINT},access_key_id=${AWS_ACCESS_KEY_ID},secret_access_key=${AWS_SECRET_ACCESS_KEY},use_path_style=true,mode=${CACHE_MODE},ignore-error=true"
+    CACHE_FLAGS="--no-cache --cache-to type=s3,region=${S3_REGION},bucket=${S3_CACHE_BUCKET},endpoint_url=${S3_CACHE_ENDPOINT},access_key_id=${AWS_ACCESS_KEY_ID},secret_access_key=${AWS_SECRET_ACCESS_KEY},use_path_style=true,prefix=${S3_CACHE_PREFIX},mode=${CACHE_MODE},ignore-error=true"
   else
-    CACHE_FLAGS="--cache-from type=s3,region=${S3_REGION},bucket=${S3_CACHE_BUCKET},endpoint_url=${S3_CACHE_ENDPOINT},access_key_id=${AWS_ACCESS_KEY_ID},secret_access_key=${AWS_SECRET_ACCESS_KEY},use_path_style=true"
-    CACHE_FLAGS="$CACHE_FLAGS --cache-to type=s3,region=${S3_REGION},bucket=${S3_CACHE_BUCKET},endpoint_url=${S3_CACHE_ENDPOINT},access_key_id=${AWS_ACCESS_KEY_ID},secret_access_key=${AWS_SECRET_ACCESS_KEY},use_path_style=true,mode=${CACHE_MODE},ignore-error=true"
+    CACHE_FLAGS="--cache-from type=s3,region=${S3_REGION},bucket=${S3_CACHE_BUCKET},endpoint_url=${S3_CACHE_ENDPOINT},access_key_id=${AWS_ACCESS_KEY_ID},secret_access_key=${AWS_SECRET_ACCESS_KEY},use_path_style=true,prefix=${S3_CACHE_PREFIX}"
+    CACHE_FLAGS="$CACHE_FLAGS --cache-to type=s3,region=${S3_REGION},bucket=${S3_CACHE_BUCKET},endpoint_url=${S3_CACHE_ENDPOINT},access_key_id=${AWS_ACCESS_KEY_ID},secret_access_key=${AWS_SECRET_ACCESS_KEY},use_path_style=true,prefix=${S3_CACHE_PREFIX},mode=${CACHE_MODE},ignore-error=true"
   fi
 elif [ -n "$CACHE_IMAGE" ]; then
   # Registry cache backend
@@ -292,84 +293,6 @@ get_cache_id() {
   else
     echo "default-${type}"
   fi
-}
-
-# S3 package cache functions (per-app cache)
-# Downloads/uploads package manager caches to S3 for cross-pod sharing
-download_s3_cache() {
-  if [ -z "$CACHE_KEY" ] || [ -z "$S3_CACHE_BUCKET" ] || [ -z "$S3_CACHE_ENDPOINT" ]; then
-    return 0
-  fi
-
-  local cache_dir="$1"
-  local s3_url="${S3_CACHE_ENDPOINT}/${S3_CACHE_BUCKET}/packages/${CACHE_KEY}/cache.tar.gz"
-
-  mkdir -p "$cache_dir"
-
-  if curl -sf --max-time 60 "$s3_url" -o /tmp/s3-cache.tar.gz 2>/dev/null; then
-    tar -xzf /tmp/s3-cache.tar.gz -C "$cache_dir" 2>/dev/null || true
-    rm -f /tmp/s3-cache.tar.gz
-    local size=$(du -sh "$cache_dir" 2>/dev/null | cut -f1)
-    info "Package cache restored from S3 ($size)"
-  fi
-}
-
-upload_s3_cache() {
-  if [ -z "$CACHE_KEY" ] || [ -z "$S3_CACHE_BUCKET" ] || [ -z "$S3_CACHE_ENDPOINT" ]; then
-    return 0
-  fi
-
-  local cache_dir="$1"
-
-  if [ ! -d "$cache_dir" ] || [ -z "$(ls -A "$cache_dir" 2>/dev/null)" ]; then
-    return 0
-  fi
-
-  local s3_url="${S3_CACHE_ENDPOINT}/${S3_CACHE_BUCKET}/packages/${CACHE_KEY}/cache.tar.gz"
-
-  # Create tarball
-  tar -czf /tmp/s3-cache.tar.gz -C "$cache_dir" . 2>/dev/null || return 0
-
-  # Upload using AWS signature v2
-  local date_value=$(date -R)
-  local content_type="application/x-gzip"
-  local resource="/${S3_CACHE_BUCKET}/packages/${CACHE_KEY}/cache.tar.gz"
-  local string_to_sign="PUT\n\n${content_type}\n${date_value}\n${resource}"
-  local signature=$(echo -en "$string_to_sign" | openssl sha1 -hmac "$AWS_SECRET_ACCESS_KEY" -binary | base64)
-
-  if curl -sf --max-time 120 -X PUT \
-    -H "Date: $date_value" \
-    -H "Content-Type: $content_type" \
-    -H "Authorization: AWS ${AWS_ACCESS_KEY_ID}:${signature}" \
-    --data-binary @/tmp/s3-cache.tar.gz \
-    "$s3_url" 2>/dev/null; then
-    local size=$(du -sh "$cache_dir" 2>/dev/null | cut -f1)
-    info "Package cache saved to S3 ($size)"
-  fi
-
-  rm -f /tmp/s3-cache.tar.gz
-}
-
-# Extract cache from built image for S3 upload
-extract_cache_from_image() {
-  local image="$1"
-  local cache_dir="$2"
-
-  if [ -z "$CACHE_KEY" ]; then
-    return 0
-  fi
-
-  mkdir -p "$cache_dir"
-
-  # Create temp container and extract cache
-  local container_id=$(docker create "$image" 2>/dev/null) || return 0
-
-  # Extract each cache directory if it exists
-  for cache_type in npm yarn pnpm pip uv bundle go cargo maven gradle composer; do
-    docker cp "$container_id:/cache/${cache_type}" "$cache_dir/" 2>/dev/null || true
-  done
-
-  docker rm "$container_id" >/dev/null 2>&1 || true
 }
 
 # Buildpack directory
@@ -1849,7 +1772,7 @@ echo "" >> "$RUNTIME_DOCKERFILE"
 # Add language-specific build commands based on language
 case "$LANG_NORMALIZED" in
   node.js|nodejs|node)
-    nodejs_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND" "$S3_CACHE_BUCKET" "$CACHE_KEY"
+    nodejs_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
     if [ "$NEXTJS_STANDALONE" = "true" ]; then
       nodejs_generate_nextjs_standalone_assembly "$RUNTIME_DOCKERFILE"
     fi
@@ -2336,18 +2259,6 @@ cd "$BUILD_DIR"
 # Enable BuildKit for registry caching support
 export DOCKER_BUILDKIT=1
 
-# Download package cache from S3 before build (for S3 caching mode)
-S3_CACHE_LOCAL="/tmp/package-cache"
-if [ -n "$S3_CACHE_BUCKET" ] && [ -n "$CACHE_KEY" ]; then
-  download_s3_cache "$S3_CACHE_LOCAL"
-  # Copy cache to build context so Dockerfile can COPY it
-  mkdir -p "$BUILD_DIR/.package-cache/npm" "$BUILD_DIR/.package-cache/yarn" "$BUILD_DIR/.package-cache/pnpm"
-  if [ -d "$S3_CACHE_LOCAL" ]; then
-    cp -r "$S3_CACHE_LOCAL"/* "$BUILD_DIR/.package-cache/" 2>/dev/null || true
-  fi
-  info "Package cache prepared for build"
-fi
-
 # Run build and show output
 BUILD_OUTPUT=$(mktemp)
 
@@ -2376,14 +2287,6 @@ fi
 rm -f "$BUILD_OUTPUT"
 
 add_image_result "$OUTPUT_IMAGE"
-
-# Extract and upload package cache to S3 (only in S3 caching mode)
-if [ -n "$S3_CACHE_BUCKET" ] && [ -n "$CACHE_KEY" ]; then
-  rm -rf "$S3_CACHE_LOCAL"
-  extract_cache_from_image "$OUTPUT_IMAGE" "$S3_CACHE_LOCAL"
-  upload_s3_cache "$S3_CACHE_LOCAL"
-  rm -rf "$S3_CACHE_LOCAL"
-fi
 
 # Calculate build time
 BUILD_END=$(date +%s)

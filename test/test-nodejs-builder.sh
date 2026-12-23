@@ -60,10 +60,8 @@ assert "BUILD_COMMAND in the same RUN" 'instructions "$TMP/custom" | grep "^RUN 
 USE_CACHE_MOUNTS=true nodejs_generate_builder "$TMP/mounts" "$TMP" "" "" ""
 assert "cache mounts on the RUN" 'instructions "$TMP/mounts" | grep "^RUN " | grep -q "^RUN --mount=type=cache,id=app-npm,target=/root/.npm"'
 
-USE_CACHE_MOUNTS=true nodejs_generate_builder "$TMP/s3" "$TMP" "" "bucket" "key"
-instructions "$TMP/s3" > "$TMP/s3.i"
-assert "S3 restore, install and save in one RUN" 'grep "^RUN --mount" "$TMP/s3.i" | grep -q "cp -rn /tmp/s3-npm-cache.*npm ci --include=dev.*npm prune --omit=dev.*cp -r /root/.npm/\* /tmp/buildkit-npm/"'
-assert "S3 cache exported" 'grep -q "^RUN mkdir -p /cache/npm" "$TMP/s3.i"'
+S3_CACHE_BUCKET=bucket CACHE_KEY=key USE_CACHE_MOUNTS=false nodejs_generate_builder "$TMP/s3" "$TMP" ""
+assert "no package cache copied into the image" '! grep -qE "package-cache|/cache/npm" "$TMP/s3"'
 
 npm_setup_for() {
   local dir="$TMP/pj-$1"
