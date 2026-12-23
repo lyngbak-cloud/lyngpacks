@@ -75,13 +75,11 @@ nodejs_get_images() {
 }
 
 # Generate builder stage for Node.js
-# Args: dockerfile_path, build_dir, build_command, s3_cache_bucket, cache_key
+# Args: dockerfile_path, build_dir, build_command
 nodejs_generate_builder() {
   local dockerfile="$1"
   local build_dir="$2"
   local build_command="$3"
-  local s3_cache_bucket="$4"
-  local cache_key="$5"
 
   # Get per-app cache IDs for BuildKit PVC cache
   local npm_id=$(get_cache_id npm)
@@ -133,39 +131,7 @@ EOF
   local mounts=""
   local restore=""
   local save=""
-  if [ -n "$s3_cache_bucket" ] && [ -n "$cache_key" ]; then
-    cat >> "$dockerfile" <<'EOF'
-# Restore package cache from S3 (if available)
-COPY .package-cache/npm/ /tmp/s3-npm-cache/
-COPY .package-cache/yarn/ /tmp/s3-yarn-cache/
-COPY .package-cache/pnpm/ /tmp/s3-pnpm-cache/
-EOF
-    # Only use BuildKit cache mounts when USE_CACHE_MOUNTS is enabled (requires persistent storage)
-    if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-      mounts="--mount=type=cache,id=${npm_id},target=/tmp/buildkit-npm,sharing=shared \\
-    --mount=type=cache,id=${yarn_id},target=/tmp/buildkit-yarn,sharing=shared \\
-    --mount=type=cache,id=${pnpm_id},target=/tmp/buildkit-pnpm,sharing=shared \\
-    "
-      restore='mkdir -p /root/.npm /root/.yarn /root/.pnpm-store \
-    && (cp -rn /tmp/s3-npm-cache/* /tmp/buildkit-npm/ 2>/dev/null || true) \
-    && (cp -rn /tmp/s3-yarn-cache/* /tmp/buildkit-yarn/ 2>/dev/null || true) \
-    && (cp -rn /tmp/s3-pnpm-cache/* /tmp/buildkit-pnpm/ 2>/dev/null || true) \
-    && (cp -r /tmp/buildkit-npm/* /root/.npm/ 2>/dev/null || true) \
-    && (cp -r /tmp/buildkit-yarn/* /root/.yarn/ 2>/dev/null || true) \
-    && (cp -r /tmp/buildkit-pnpm/* /root/.pnpm-store/ 2>/dev/null || true) \
-    && '
-      save=' \
-    && (cp -r /root/.npm/* /tmp/buildkit-npm/ 2>/dev/null || true) \
-    && (cp -r /root/.yarn/* /tmp/buildkit-yarn/ 2>/dev/null || true) \
-    && (cp -r /root/.pnpm-store/* /tmp/buildkit-pnpm/ 2>/dev/null || true)'
-    else
-      restore='mkdir -p /root/.npm /root/.yarn /root/.pnpm-store \
-    && (cp -rn /tmp/s3-npm-cache/* /root/.npm/ 2>/dev/null || true) \
-    && (cp -rn /tmp/s3-yarn-cache/* /root/.yarn/ 2>/dev/null || true) \
-    && (cp -rn /tmp/s3-pnpm-cache/* /root/.pnpm-store/ 2>/dev/null || true) \
-    && '
-    fi
-  elif [ "$USE_CACHE_MOUNTS" = "true" ]; then
+  if [ "$USE_CACHE_MOUNTS" = "true" ]; then
     mounts="--mount=type=cache,id=${npm_id},target=/root/.npm,sharing=shared \\
     --mount=type=cache,id=${yarn_id},target=/root/.yarn,sharing=shared \\
     --mount=type=cache,id=${pnpm_id},target=/root/.pnpm-store,sharing=shared \\
@@ -181,16 +147,6 @@ RUN ${mounts}${restore}${install} \\
     && ${prune}${save}
 ENV NODE_ENV=production
 EOF
-
-  if [ -n "$s3_cache_bucket" ] && [ -n "$cache_key" ]; then
-    cat >> "$dockerfile" <<'EOF'
-# Save package cache for S3 upload
-RUN mkdir -p /cache/npm /cache/yarn /cache/pnpm \
-    && cp -r /root/.npm/* /cache/npm/ 2>/dev/null || true \
-    && cp -r /root/.yarn/* /cache/yarn/ 2>/dev/null || true \
-    && cp -r /root/.pnpm-store/* /cache/pnpm/ 2>/dev/null || true
-EOF
-  fi
 }
 
 # Generate Next.js standalone assembly step for builder stage
