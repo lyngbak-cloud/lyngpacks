@@ -228,8 +228,11 @@ stage_build_json() {
   local dockerfile="$1" meta_dir="$2" meta="$3"
   BUILD_META_CONTEXT_FLAGS=()
   { [ -z "$meta" ] || [ "$meta" = "{}" ]; } && return 0
-  if ! mkdir -p "$meta_dir" 2>/dev/null || ! printf '%s' "$meta" > "$meta_dir/build.json" 2>/dev/null \
-    || ! chmod 0644 "$meta_dir/build.json"; then
+  if ! mkdir -p "$meta_dir/.lyngbak" "$meta_dir/.miget" 2>/dev/null \
+    || ! printf '%s' "$meta" > "$meta_dir/.lyngbak/build.json" 2>/dev/null \
+    || ! cp "$meta_dir/.lyngbak/build.json" "$meta_dir/.miget/build.json" \
+    || ! chmod 0755 "$meta_dir" "$meta_dir/.lyngbak" "$meta_dir/.miget" \
+    || ! chmod 0644 "$meta_dir/.lyngbak/build.json" "$meta_dir/.miget/build.json"; then
     warning "Cannot stage build metadata; skipping /.lyngbak/build.json (labels + result.json still set)"
     return 0
   fi
@@ -237,8 +240,7 @@ stage_build_json() {
   {
     echo ""
     echo "# Build metadata (miget)"
-    echo "COPY --from=miget-meta build.json /.lyngbak/build.json"
-    echo "COPY --from=miget-meta build.json /.miget/build.json"
+    echo "COPY --from=miget-meta / /"
   } >> "$dockerfile"
   return 0
 }
