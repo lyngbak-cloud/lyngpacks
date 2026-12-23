@@ -85,8 +85,12 @@ TMPCTX="$(mktemp -d)"; TMPMETA="$(mktemp -d)/meta"; TMPDF="$(mktemp)"
 stage_build_json "$TMPDF" "$TMPMETA" '{"commit":"AAA","language":"ruby"}'
 assert "stage: metadata written outside the source" \
   '[ "$(jq -r .commit "$TMPMETA/build.json")" = "AAA" ] && [ -z "$(ls -A "$TMPCTX")" ]'
-assert "stage: COPY from the named context" \
-  'grep -q "COPY --from=miget-meta --chmod=0644 build.json /.miget/build.json" "$TMPDF"'
+assert "stage: COPY to /.lyngbak and /.miget" \
+  'grep -qxF "COPY --from=miget-meta build.json /.lyngbak/build.json" "$TMPDF" && grep -qxF "COPY --from=miget-meta build.json /.miget/build.json" "$TMPDF"'
+assert "stage: no --chmod on the COPY" \
+  '! grep -q -- "--chmod" "$TMPDF"'
+assert "stage: file readable by all" \
+  '[ "$(stat -c %a "$TMPMETA/build.json" 2>/dev/null || stat -f %Lp "$TMPMETA/build.json")" = "644" ]'
 assert "stage: named context flag set" \
   '[ "${BUILD_META_CONTEXT_FLAGS[*]}" = "--build-context miget-meta=$TMPMETA" ]'
 TMPDF2="$(mktemp)"
