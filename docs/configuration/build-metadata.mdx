@@ -10,7 +10,7 @@ on four surfaces:
 
 - The `build` block in the [result JSON](/reference/result-json).
 - OCI image labels you can read with `docker inspect` without running the image.
-- An in-image file `/.miget/build.json` (buildpack builds).
+- An in-image file `/.lyngbak/build.json` (buildpack builds).
 - `MIGET_*` build args for custom Dockerfile and Compose builds.
 
 ## Sources
@@ -41,11 +41,12 @@ docker inspect my-app:latest --format '{{json .Config.Labels}}'
 
 ## In-image file
 
-Buildpack builds include `/.miget/build.json`, useful when you prefer a file
-over environment variables or run a distroless image with no shell:
+Buildpack builds include `/.lyngbak/build.json`, readable by any user, useful
+when you prefer a file over environment variables or run a distroless image
+with no shell. `/.miget/build.json` holds the same content for older readers.
 
 ```bash
-docker run --rm my-app:latest cat /.miget/build.json
+docker run --rm my-app:latest cat /.lyngbak/build.json
 ```
 
 ## Custom Dockerfile and Compose builds
