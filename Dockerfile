@@ -15,6 +15,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && curl -sL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${TARGETARCH} -o /usr/local/bin/yq \
     && chmod +x /usr/local/bin/yq
 
+COPY --from=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c /usr/bin/buildkitd /usr/bin/buildkit-runc /usr/bin/
+
 # Configure Docker daemon with IPv6 support
 COPY etc/docker/daemon.json /etc/docker/daemon.json
 

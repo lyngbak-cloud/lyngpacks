@@ -326,7 +326,32 @@ elif [ -n "$CACHE_IMAGE" ]; then
   # Registry cache configured - need docker-container driver for cache export
   # Use network=host so BuildKit container can resolve DNS and reach apt/npm/etc
   info "BuildKit mode: registry cache ($CACHE_IMAGE)"
-  docker buildx create --name build --driver docker-container --driver-opt network=host --driver-opt image="$BUILDKIT_IMAGE" --use >/dev/null 2>&1 || true
+  BUILDKIT_LOCAL=false
+  if command -v buildkitd >/dev/null 2>&1; then
+    mkdir -p /run/buildkit /etc/buildkit /var/lib/docker/buildkitd
+    echo 'insecure-entitlements = ["network.host"]' > /etc/buildkit/buildkitd.toml
+    buildkitd --addr unix:///run/buildkit/buildkitd.sock --root /var/lib/docker/buildkitd \
+      --config /etc/buildkit/buildkitd.toml >/tmp/buildkitd.log 2>&1 &
+    BUILDKITD_PID=$!
+    timeout=150
+    while [ ! -S /run/buildkit/buildkitd.sock ] && [ $timeout -gt 0 ] && kill -0 "$BUILDKITD_PID" 2>/dev/null; do
+      timeout=$((timeout - 1))
+      sleep 0.1
+    done
+    if [ -S /run/buildkit/buildkitd.sock ] \
+      && docker buildx create --name build --driver remote unix:///run/buildkit/buildkitd.sock --use >/dev/null 2>&1 \
+      && docker buildx inspect build --bootstrap >/dev/null 2>&1; then
+      BUILDKIT_LOCAL=true
+      info "BuildKit daemon ready ($(buildkitd --version | awk '{print $3}'))"
+    else
+      info "Local BuildKit failed ($(tail -3 /tmp/buildkitd.log | tr '\n' ' ')), falling back to $BUILDKIT_IMAGE"
+      docker buildx rm build >/dev/null 2>&1 || true
+      kill "$BUILDKITD_PID" 2>/dev/null || true
+    fi
+  fi
+  if [ "$BUILDKIT_LOCAL" = "false" ]; then
+    docker buildx create --name build --driver docker-container --driver-opt network=host --driver-opt image="$BUILDKIT_IMAGE" --use >/dev/null 2>&1 || true
+  fi
 
 else
   # No cache configured - use docker's built-in buildkit
