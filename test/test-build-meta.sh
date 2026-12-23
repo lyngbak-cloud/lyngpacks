@@ -81,17 +81,19 @@ assert "arg: missing commit skipped" \
   '! printf "%s\n" "${BUILD_META_ARG_FLAGS[@]}" | grep -q "MIGET_GIT_COMMIT="'
 
 # --- stage_build_json ---
-TMPCTX="$(mktemp -d)"; TMPDF="$(mktemp)"
-stage_build_json "$TMPDF" "$TMPCTX" '{"commit":"AAA","language":"ruby"}'
-assert "stage: context file written" \
-  '[ "$(jq -r .commit "$TMPCTX/.miget-build.json")" = "AAA" ]'
-assert "stage: COPY line appended" \
-  'grep -q "COPY --chmod=0644 .miget-build.json /.miget/build.json" "$TMPDF"'
+TMPCTX="$(mktemp -d)"; TMPMETA="$(mktemp -d)/meta"; TMPDF="$(mktemp)"
+stage_build_json "$TMPDF" "$TMPMETA" '{"commit":"AAA","language":"ruby"}'
+assert "stage: metadata written outside the source" \
+  '[ "$(jq -r .commit "$TMPMETA/build.json")" = "AAA" ] && [ -z "$(ls -A "$TMPCTX")" ]'
+assert "stage: COPY from the named context" \
+  'grep -q "COPY --from=miget-meta --chmod=0644 build.json /.miget/build.json" "$TMPDF"'
+assert "stage: named context flag set" \
+  '[ "${BUILD_META_CONTEXT_FLAGS[*]}" = "--build-context miget-meta=$TMPMETA" ]'
 TMPDF2="$(mktemp)"
-stage_build_json "$TMPDF2" "$TMPCTX" '{}'
+stage_build_json "$TMPDF2" "$TMPMETA" '{}'
 assert "stage: empty meta is no-op" \
-  '[ ! -s "$TMPDF2" ]'
-rm -rf "$TMPCTX" "$TMPDF" "$TMPDF2"
+  '[ ! -s "$TMPDF2" ] && [ ${#BUILD_META_CONTEXT_FLAGS[@]} -eq 0 ]'
+rm -rf "$TMPCTX" "$(dirname "$TMPMETA")" "$TMPDF" "$TMPDF2"
 
 # --- SOURCE_VERSION as env-tier alias for commit ---
 # SOURCE_VERSION is an env-tier alias for commit, ABOVE .git autodetection
@@ -104,13 +106,6 @@ assert "gather: SOURCE_VERSION drives commit_short" \
 MG_OUT="$(MIGET_GIT_COMMIT=mmmmmmm SOURCE_VERSION=ccccccc gather_build_meta /nonexistent 2026-06-17T20:00:00Z 0.0.264 ruby)"
 assert "gather: MIGET_GIT_COMMIT outranks SOURCE_VERSION" \
   '[ "$(printf "%s" "$MG_OUT" | jq -r .commit)" = "mmmmmmm" ]'
-
-# --- stage_build_json re-includes via .dockerignore ---
-TMPCTX2="$(mktemp -d)"; TMPDF3="$(mktemp)"; printf '*\n' > "$TMPCTX2/.dockerignore"
-stage_build_json "$TMPDF3" "$TMPCTX2" '{"commit":"AAA"}'
-assert "stage: appends dockerignore negation" \
-  'grep -qxF "!.miget-build.json" "$TMPCTX2/.dockerignore"'
-rm -rf "$TMPCTX2" "$TMPDF3"
 
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
