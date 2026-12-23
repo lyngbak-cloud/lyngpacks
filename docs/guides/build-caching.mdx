@@ -135,16 +135,13 @@ All generated Dockerfiles use optimized COPY ordering to maximize Docker layer c
 
 ```dockerfile
 # 1. Copy dependency files first (changes rarely)
-COPY package.json package-lock.json ./
+COPY requirements.txt ./
 
-# 2. Install dependencies (CACHED if lockfiles unchanged)
-RUN npm ci
+# 2. Install dependencies (CACHED if requirements unchanged)
+RUN pip install -r requirements.txt
 
 # 3. Copy source code (changes frequently)
 COPY . .
-
-# 4. Build and cleanup
-RUN npm run build && npm prune --production
 ```
 
 ### Cache Behavior
@@ -157,7 +154,7 @@ RUN npm run build && npm prune --production
 | No changes | **CACHED** | **CACHED** |
 
 This optimization is applied for all languages:
-- **Node.js**: `package.json` + lockfile copied first
+- **Node.js**: not applied; install, build and prune run in one layer and reuse the package manager cache instead
 - **Python**: `requirements.txt` / `pyproject.toml` copied first
 - **Ruby**: `Gemfile` + `Gemfile.lock` copied first
 - **Go**: `go.mod` + `go.sum` copied first

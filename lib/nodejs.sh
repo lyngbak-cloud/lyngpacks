@@ -88,90 +88,101 @@ nodejs_generate_builder() {
   local yarn_id=$(get_cache_id yarn)
   local pnpm_id=$(get_cache_id pnpm)
 
-  # Node.js-optimized layer caching: copy lockfiles first, npm install, then copy rest
-  # This ensures npm install layer is cached when only source code changes (not package.json)
   local node_options="${NODE_OPTIONS:---max_old_space_size=2560}"
   cat >> "$dockerfile" <<EOF
-# Copy package files first for layer caching (npm install cached if lockfiles unchanged)
-COPY package.json package-lock.json* yarn.lock* pnpm-lock.yaml* ./
 ENV NPM_CONFIG_LOGLEVEL=error
 ENV NODE_VERBOSE=false
 ENV NODE_OPTIONS="${node_options}"
+ENV NPM_CONFIG_AUDIT=false
+ENV NPM_CONFIG_FUND=false
 EOF
 
+  local npm_request=""
+  if [ -f "$build_dir/package.json" ]; then
+    npm_request=$(jq -r 'if (.packageManager | type) == "string" then (if (.packageManager | startswith("npm@")) then (.packageManager | ltrimstr("npm@") | sub("\\+.*$"; "")) else "" end) elif (.engines.npm | type) == "string" then .engines.npm else "" end' "$build_dir/package.json" 2>/dev/null)
+  fi
+  if [ -n "$npm_request" ] && ! [[ "$npm_request" =~ ^[0-9A-Za-z.^~\<\>=|*\ -]+$ ]]; then
+    warning "Ignoring npm version request '${npm_request}': not a version range"
+    npm_request=""
+  fi
+  local npm_setup=""
+  NODEJS_NPM_INSTALLED=""
+  if [ -n "$npm_request" ] && { [ -f "$build_dir/package-lock.json" ] || { [ ! -f "$build_dir/yarn.lock" ] && [ ! -f "$build_dir/pnpm-lock.yaml" ]; }; }; then
+    info "npm version requested: ${npm_request}"
+    NODEJS_NPM_INSTALLED="true"
+    npm_setup='npm_dir=$(mktemp -d) && npm pack "npm@__NPM_REQUEST__" --silent --pack-destination "$npm_dir" >/dev/null && mkdir -p /opt/npm /opt/npm-bin && tar -xzf "$npm_dir"/npm-*.tgz -C /opt/npm --strip-components=1 && rm -rf "$npm_dir" && ln -sf /opt/npm/bin/npm-cli.js /opt/npm-bin/npm && ln -sf /opt/npm/bin/npx-cli.js /opt/npm-bin/npx && export PATH="/opt/npm-bin:$PATH" && npm --version && '
+    npm_setup="${npm_setup//__NPM_REQUEST__/$npm_request}"
+  fi
+
+  local install="if [ -f package-lock.json ]; then ${npm_setup}npm ci --include=dev; \\
+    elif [ -f yarn.lock ]; then (command -v yarn || npm install -g yarn) && (yarn install --frozen-lockfile || yarn install); \\
+    elif [ -f pnpm-lock.yaml ]; then (command -v pnpm || npm install -g pnpm) && (pnpm install --frozen-lockfile || pnpm install); \\
+    else ${npm_setup}npm install --include=dev; fi"
+
+  local build="$build_command"
+  if [ -z "$build" ]; then
+    build='if grep -q '"'"'"heroku-postbuild"'"'"' package.json 2>/dev/null; then npm run heroku-postbuild; \
+    elif grep -q '"'"'"build"'"'"' package.json 2>/dev/null; then npm run build; fi'
+  fi
+
+  local prune='if [ -f package-lock.json ]; then npm prune --omit=dev --include=prod; \
+       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \
+       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \
+    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)'
+
+  local mounts=""
+  local restore=""
+  local save=""
   if [ -n "$s3_cache_bucket" ] && [ -n "$cache_key" ]; then
-    # S3 + BuildKit PVC mode: restore S3 cache, install, save cache
     cat >> "$dockerfile" <<'EOF'
 # Restore package cache from S3 (if available)
 COPY .package-cache/npm/ /tmp/s3-npm-cache/
 COPY .package-cache/yarn/ /tmp/s3-yarn-cache/
 COPY .package-cache/pnpm/ /tmp/s3-pnpm-cache/
 EOF
-    # npm install layer (cached if package files unchanged)
     # Only use BuildKit cache mounts when USE_CACHE_MOUNTS is enabled (requires persistent storage)
     if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-      cat >> "$dockerfile" <<EOF
-RUN --mount=type=cache,id=${npm_id},target=/tmp/buildkit-npm,sharing=shared \\
+      mounts="--mount=type=cache,id=${npm_id},target=/tmp/buildkit-npm,sharing=shared \\
     --mount=type=cache,id=${yarn_id},target=/tmp/buildkit-yarn,sharing=shared \\
     --mount=type=cache,id=${pnpm_id},target=/tmp/buildkit-pnpm,sharing=shared \\
-    mkdir -p /root/.npm /root/.yarn /root/.pnpm-store \\
-    && (cp -rn /tmp/s3-npm-cache/* /tmp/buildkit-npm/ 2>/dev/null || true) \\
-    && (cp -rn /tmp/s3-yarn-cache/* /tmp/buildkit-yarn/ 2>/dev/null || true) \\
-    && (cp -rn /tmp/s3-pnpm-cache/* /tmp/buildkit-pnpm/ 2>/dev/null || true) \\
-    && cp -r /tmp/buildkit-npm/* /root/.npm/ 2>/dev/null || true \\
-    && cp -r /tmp/buildkit-yarn/* /root/.yarn/ 2>/dev/null || true \\
-    && cp -r /tmp/buildkit-pnpm/* /root/.pnpm-store/ 2>/dev/null || true \\
-    && if [ -f package-lock.json ]; then npm ci; \\
-       elif [ -f yarn.lock ]; then (command -v yarn || npm install -g yarn) && (yarn install --frozen-lockfile || yarn install); \\
-       elif [ -f pnpm-lock.yaml ]; then (command -v pnpm || npm install -g pnpm) && (pnpm install --frozen-lockfile || pnpm install); \\
-       else npm install; fi \\
-    && cp -r /root/.npm/* /tmp/buildkit-npm/ 2>/dev/null || true \\
-    && cp -r /root/.yarn/* /tmp/buildkit-yarn/ 2>/dev/null || true \\
-    && cp -r /root/.pnpm-store/* /tmp/buildkit-pnpm/ 2>/dev/null || true
-
-# Copy rest of source code (this layer changes on every code change)
-COPY . .
-EOF
+    "
+      restore='mkdir -p /root/.npm /root/.yarn /root/.pnpm-store \
+    && (cp -rn /tmp/s3-npm-cache/* /tmp/buildkit-npm/ 2>/dev/null || true) \
+    && (cp -rn /tmp/s3-yarn-cache/* /tmp/buildkit-yarn/ 2>/dev/null || true) \
+    && (cp -rn /tmp/s3-pnpm-cache/* /tmp/buildkit-pnpm/ 2>/dev/null || true) \
+    && (cp -r /tmp/buildkit-npm/* /root/.npm/ 2>/dev/null || true) \
+    && (cp -r /tmp/buildkit-yarn/* /root/.yarn/ 2>/dev/null || true) \
+    && (cp -r /tmp/buildkit-pnpm/* /root/.pnpm-store/ 2>/dev/null || true) \
+    && '
+      save=' \
+    && (cp -r /root/.npm/* /tmp/buildkit-npm/ 2>/dev/null || true) \
+    && (cp -r /root/.yarn/* /tmp/buildkit-yarn/ 2>/dev/null || true) \
+    && (cp -r /root/.pnpm-store/* /tmp/buildkit-pnpm/ 2>/dev/null || true)'
     else
-      # No cache mounts - install without persistent cache
-      cat >> "$dockerfile" <<'EOF'
-RUN mkdir -p /root/.npm /root/.yarn /root/.pnpm-store \
+      restore='mkdir -p /root/.npm /root/.yarn /root/.pnpm-store \
     && (cp -rn /tmp/s3-npm-cache/* /root/.npm/ 2>/dev/null || true) \
     && (cp -rn /tmp/s3-yarn-cache/* /root/.yarn/ 2>/dev/null || true) \
     && (cp -rn /tmp/s3-pnpm-cache/* /root/.pnpm-store/ 2>/dev/null || true) \
-    && if [ -f package-lock.json ]; then npm ci; \
-       elif [ -f yarn.lock ]; then (command -v yarn || npm install -g yarn) && (yarn install --frozen-lockfile || yarn install); \
-       elif [ -f pnpm-lock.yaml ]; then (command -v pnpm || npm install -g pnpm) && (pnpm install --frozen-lockfile || pnpm install); \
-       else npm install; fi
-
-# Copy rest of source code (this layer changes on every code change)
-COPY . .
-EOF
+    && '
     fi
-    # Set NODE_ENV=production for build (frameworks use it for optimized output) and prune
-    cat >> "$dockerfile" <<'EOF'
+  elif [ "$USE_CACHE_MOUNTS" = "true" ]; then
+    mounts="--mount=type=cache,id=${npm_id},target=/root/.npm,sharing=shared \\
+    --mount=type=cache,id=${yarn_id},target=/root/.yarn,sharing=shared \\
+    --mount=type=cache,id=${pnpm_id},target=/root/.pnpm-store,sharing=shared \\
+    "
+  fi
+
+  # Set NODE_ENV=production for build (frameworks use it for optimized output) and prune
+  cat >> "$dockerfile" <<EOF
+COPY . .
+RUN ${mounts}${restore}${install} \\
+    && export NODE_ENV=production \\
+    && ${build} \\
+    && ${prune}${save}
 ENV NODE_ENV=production
 EOF
-    # Build, prune, and cleanup layer
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-RUN ${build_command} \\
-    && if [ -f package-lock.json ]; then npm prune --production; \\
-       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \\
-       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \\
-    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-RUN if grep -q '"heroku-postbuild"' package.json 2>/dev/null; then npm run heroku-postbuild; \
-    elif grep -q '"build"' package.json 2>/dev/null; then npm run build; fi \
-    && if [ -f package-lock.json ]; then npm prune --production; \
-       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \
-       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \
-    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)
-EOF
-    fi
-    # Save cache for S3 upload
+
+  if [ -n "$s3_cache_bucket" ] && [ -n "$cache_key" ]; then
     cat >> "$dockerfile" <<'EOF'
 # Save package cache for S3 upload
 RUN mkdir -p /cache/npm /cache/yarn /cache/pnpm \
@@ -179,78 +190,6 @@ RUN mkdir -p /cache/npm /cache/yarn /cache/pnpm \
     && cp -r /root/.yarn/* /cache/yarn/ 2>/dev/null || true \
     && cp -r /root/.pnpm-store/* /cache/pnpm/ 2>/dev/null || true
 EOF
-  elif [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    # BuildKit PVC only mode (simple, direct cache mounts)
-    # npm install layer (cached if package files unchanged)
-    cat >> "$dockerfile" <<EOF
-RUN --mount=type=cache,id=${npm_id},target=/root/.npm,sharing=shared \\
-    --mount=type=cache,id=${yarn_id},target=/root/.yarn,sharing=shared \\
-    --mount=type=cache,id=${pnpm_id},target=/root/.pnpm-store,sharing=shared \\
-    if [ -f package-lock.json ]; then npm ci; \\
-    elif [ -f yarn.lock ]; then (command -v yarn || npm install -g yarn) && (yarn install --frozen-lockfile || yarn install); \\
-    elif [ -f pnpm-lock.yaml ]; then (command -v pnpm || npm install -g pnpm) && (pnpm install --frozen-lockfile || pnpm install); \\
-    else npm install; fi
-
-# Copy rest of source code (this layer changes on every code change)
-COPY . .
-EOF
-    # Set NODE_ENV=production for build (frameworks use it for optimized output) and prune
-    cat >> "$dockerfile" <<'EOF'
-ENV NODE_ENV=production
-EOF
-    # Build, prune, and cleanup layer
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-RUN ${build_command} \\
-    && if [ -f package-lock.json ]; then npm prune --production; \\
-       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \\
-       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \\
-    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-RUN if grep -q '"heroku-postbuild"' package.json 2>/dev/null; then npm run heroku-postbuild; \
-    elif grep -q '"build"' package.json 2>/dev/null; then npm run build; fi \
-    && if [ -f package-lock.json ]; then npm prune --production; \
-       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \
-       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \
-    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)
-EOF
-    fi
-  else
-    # No cache mounts available - install without persistent cache
-    cat >> "$dockerfile" <<'EOF'
-RUN if [ -f package-lock.json ]; then npm ci; \
-    elif [ -f yarn.lock ]; then (command -v yarn || npm install -g yarn) && (yarn install --frozen-lockfile || yarn install); \
-    elif [ -f pnpm-lock.yaml ]; then (command -v pnpm || npm install -g pnpm) && (pnpm install --frozen-lockfile || pnpm install); \
-    else npm install; fi
-
-# Copy rest of source code (this layer changes on every code change)
-COPY . .
-EOF
-    # Set NODE_ENV=production for build (frameworks use it for optimized output) and prune
-    cat >> "$dockerfile" <<'EOF'
-ENV NODE_ENV=production
-EOF
-    # Build, prune, and cleanup layer
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-RUN ${build_command} \\
-    && if [ -f package-lock.json ]; then npm prune --production; \\
-       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \\
-       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \\
-    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-RUN if grep -q '"heroku-postbuild"' package.json 2>/dev/null; then npm run heroku-postbuild; \
-    elif grep -q '"build"' package.json 2>/dev/null; then npm run build; fi \
-    && if [ -f package-lock.json ]; then npm prune --production; \
-       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \
-       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \
-    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)
-EOF
-    fi
   fi
 }
 
@@ -308,6 +247,14 @@ DOCKERFILE_FOOTER
 # Args: dockerfile_path
 nodejs_generate_runtime() {
   local dockerfile="$1"
+
+  if [ "$NODEJS_NPM_INSTALLED" = "true" ]; then
+    cat >> "$dockerfile" <<'EOF'
+COPY --from=builder /opt/npm /opt/npm
+COPY --from=builder /opt/npm-bin /opt/npm-bin
+ENV PATH="/opt/npm-bin:${PATH}"
+EOF
+  fi
 
   cat >> "$dockerfile" <<'EOF'
 

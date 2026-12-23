@@ -48,26 +48,20 @@ Version constraints are normalized for Docker compatibility:
 
 ## Build Process
 
-Lyngpacks generates a multi-stage Dockerfile optimized for layer caching:
+Lyngpacks generates a multi-stage Dockerfile. Install, build and prune run in one layer, as on Heroku:
 
 ```dockerfile
 # Builder stage
 FROM node:22 AS builder
 WORKDIR /build
+ENV NPM_CONFIG_AUDIT=false
+ENV NPM_CONFIG_FUND=false
 
-# Layer 1: Copy dependency files (cached if lockfiles unchanged)
-COPY package.json package-lock.json ./
-ENV NODE_ENV=production
-
-# Layer 2: Install dependencies (CACHED when only source code changes)
-RUN npm ci
-
-# Layer 3: Copy source code
 COPY . .
-
-# Layer 4: Build and prune
-RUN npm run build \
-    && npm prune --production \
+RUN npm ci --include=dev \
+    && export NODE_ENV=production \
+    && npm run build \
+    && npm prune --omit=dev --include=prod \
     && rm -rf .git .github test tests spec __tests__ coverage .nyc_output .cache
 
 # Runtime stage
@@ -81,9 +75,20 @@ ENV NODE_ENV=production
 
 | Manager | Install | Prune |
 |---------|---------|-------|
-| npm | `npm ci` (or `npm install`) | `npm prune --production` |
+| npm | `npm ci --include=dev` (or `npm install --include=dev`) | `npm prune --omit=dev --include=prod` |
 | yarn | `yarn install --frozen-lockfile` | `yarn install --production --frozen-lockfile --ignore-scripts` |
 | pnpm | `pnpm install --frozen-lockfile` | `pnpm prune --prod` |
+
+Pruning in a later layer than the install makes overlayfs refuse to rename package directories, so npm copies and deletes each removed package. On the Heroku Node.js getting-started app that took 54 s instead of under 1 s, which is why the three steps share one layer. Dependencies are cached by the package manager cache (BuildKit cache mounts or S3), not by a separate install layer.
+
+### npm Version
+
+The npm bundled with the Node.js image is used unless the project asks for another one, as on Heroku:
+
+1. `packageManager` set to `npm@<version>` (a `+sha512...` suffix is ignored)
+2. otherwise `engines.npm`, for example `"12.x"` or `">=10 <12"`
+
+The newest npm matching the request is downloaded with `npm pack`, extracted to `/opt/npm` and put first on `PATH` for the install, the build and the running app. A value that is not a version range is ignored with a warning. Projects that install with yarn or pnpm keep the bundled npm.
 
 ### Build Script
 
