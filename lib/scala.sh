@@ -10,7 +10,7 @@ scala_get_images() {
   local build_dir="$3"
 
   # Detect Java major version from system.properties
-  local java_major="21"
+  local java_major="25"
   if [ -f "$build_dir/system.properties" ]; then
     local detected_java=$(grep -E "^java.runtime.version" "$build_dir/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
     if [ -n "$detected_java" ]; then
@@ -21,15 +21,13 @@ scala_get_images() {
   # Map Java major version to sbtscala image tag
   local jdk_tag
   case "$java_major" in
-    8)  jdk_tag="8u442-b06" ;;
-    11) jdk_tag="11.0.26_4" ;;
-    17) jdk_tag="17.0.15_6" ;;
-    21) jdk_tag="21.0.6_7" ;;
-    *)  jdk_tag="21.0.6_7"; java_major="21" ;;
+    17|21|25) jdk_tag="$java_major" ;;
+    8|11) jdk_tag="17" ;;
+    *)  jdk_tag="25"; java_major="25" ;;
   esac
 
   # Detect sbt version from project/build.properties
-  local sbt_version="1.12.0"
+  local sbt_version="1.13.2"
   if [ -f "$build_dir/project/build.properties" ]; then
     local detected_sbt=$(grep -E "^sbt.version" "$build_dir/project/build.properties" | cut -d'=' -f2 | tr -d '[:space:]')
     if [ -n "$detected_sbt" ]; then
@@ -38,7 +36,7 @@ scala_get_images() {
   fi
 
   # Build: always sbtscala official image (includes sbt tools)
-  BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${jdk_tag}_${sbt_version}_${version}"
+  BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${jdk_tag}_${sbt_version%%.*}.x"
 
   # Runtime: DHI eclipse-temurin or official
   if [ "$use_dhi" = "true" ]; then

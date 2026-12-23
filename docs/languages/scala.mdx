@@ -22,7 +22,7 @@ Scala version is resolved in the following priority order:
 | `.scala-version` | `3.5.2` |
 | `build.sbt` (`scalaVersion`) | `scalaVersion := "3.5.2"` |
 | `project/build.properties` (`scala.version`) | `scala.version=3.5.2` |
-| Default | `3.5.2` |
+| Default | `3.9.0` |
 
 ### sbt Version
 
@@ -31,7 +31,7 @@ sbt version is detected from:
 | Source | Example |
 |--------|---------|
 | `project/build.properties` | `sbt.version=1.10.6` |
-| Default | `1.10.6` |
+| Default | `1.13.2` |
 
 <Note>
 sbt 0.13.x is deprecated and will show a warning. sbt versions below 0.13.18 are not supported. sbt 2.x support is experimental.
@@ -44,9 +44,9 @@ The JDK version used for compilation and runtime is read from:
 | Source | Example |
 |--------|---------|
 | `system.properties` | `java.runtime.version=21` |
-| Default | `21` |
+| Default | `25` |
 
-Supported Java versions: 8, 11, 17, 21.
+Supported Java versions: 8, 11, 17, 21, 25. Java 8 and 11 apps compile with JDK 17 and run on their own JRE. sbt itself comes from the version in `project/build.properties`.
 
 ## Build Process
 
@@ -54,7 +54,7 @@ Lyngpacks uses the official `sbtscala/scala-sbt` Docker image which includes sbt
 
 ```dockerfile
 # Build stage
-FROM sbtscala/scala-sbt:eclipse-temurin-21.0.6_7_1.11.7_3.5.2 AS builder
+FROM sbtscala/scala-sbt:eclipse-temurin-25_1.x AS builder
 WORKDIR /build
 
 # Scala/sbt build environment
@@ -160,7 +160,7 @@ Scala uses a hybrid approach: the official `sbtscala` build image (which include
 
 - The build image is always the official sbtscala image (DHI does not provide sbt images).
 - Only the runtime stage uses DHI distroless Eclipse Temurin JRE.
-- Java version is read from `system.properties` (default: 21).
+- Java version is read from `system.properties` (default: 25).
 - Runtime images are distroless (no shell).
 
 ### Example with DHI

@@ -14,7 +14,7 @@ clojure_get_images() {
   fi
 
   # Detect Java major version from system.properties
-  local java_major="21"
+  local java_major="25"
   if [ -f "$build_dir/system.properties" ]; then
     local detected_java=$(grep -E "^java.runtime.version" "$build_dir/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
     if [ -n "$detected_java" ]; then

@@ -39,7 +39,7 @@ The JDK version used for compilation and runtime is read from:
 | Source | Example |
 |--------|---------|
 | `system.properties` | `java.runtime.version=21` |
-| Default | `21` |
+| Default | `25` |
 
 ## Build Process
 
@@ -150,7 +150,7 @@ Clojure uses a hybrid approach: the official Clojure build image (which includes
 
 - The build image is always the official Clojure image (DHI does not provide Clojure/Leiningen images).
 - Only the runtime stage uses DHI distroless Eclipse Temurin JRE.
-- Java version is read from `system.properties` (default: 21).
+- Java version is read from `system.properties` (default: 25).
 - Runtime images are distroless (no shell).
 
 ### Example with DHI
