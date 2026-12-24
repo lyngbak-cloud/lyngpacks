@@ -75,34 +75,43 @@ if [ -n "$STORAGE_DRIVER" ]; then
     /etc/docker/daemon.json > /tmp/daemon.json && mv /tmp/daemon.json /etc/docker/daemon.json
 fi
 
-# Start supervisord in background (log to file for debugging)
-# Alpine uses /etc/supervisord.conf, Ubuntu uses /etc/supervisor/supervisord.conf
-if [ -f /etc/supervisord.conf ]; then
-  SUPERVISORD_CONF=/etc/supervisord.conf
-else
-  SUPERVISORD_CONF=/etc/supervisor/supervisord.conf
-fi
-/usr/bin/supervisord -c "$SUPERVISORD_CONF" >/tmp/supervisord.log 2>&1 &
-
-info "Starting Docker daemon..."
-
-# Wait for Docker daemon to be ready
-timeout=30
-while ! docker info >/dev/null 2>&1; do
-    timeout=$((timeout - 1))
-    if [ $timeout -le 0 ]; then
-        error "Docker daemon failed to start within 30 seconds"
-        exit 1
+start_dockerd() {
+  if ! docker info >/dev/null 2>&1; then
+    info "Starting Docker daemon..."
+    if ! /buildpack/bin/start-dockerd; then
+      error "Docker daemon failed to start within 30 seconds"
+      exit 1
     fi
-    sleep 1
-done
+    success "Docker daemon ready"
+  fi
+}
 
-success "Docker daemon ready"
+add_registry_auth() {
+  local registry="$1" user="$2" pass="$3"
+  local config_dir="${DOCKER_CONFIG:-$HOME/.docker}"
+  case "$registry" in
+    docker.io|index.docker.io|registry-1.docker.io|https://index.docker.io/v1/) registry="https://index.docker.io/v1/" ;;
+  esac
+  mkdir -p "$config_dir"
+  [ -s "$config_dir/config.json" ] || echo '{}' > "$config_dir/config.json"
+  jq --arg r "$registry" --arg a "$(printf '%s:%s' "$user" "$pass" | base64 | tr -d '\n')" '.auths[$r].auth = $a' \
+    "$config_dir/config.json" > "$config_dir/config.json.tmp" && mv "$config_dir/config.json.tmp" "$config_dir/config.json"
+}
+
+EFFECTIVE_PUSH="${PUSH_IMAGE:-}"
+if [ -z "$EFFECTIVE_PUSH" ]; then
+  if [[ "$OUTPUT_IMAGE" == *":local" ]]; then EFFECTIVE_PUSH=false; else EFFECTIVE_PUSH=true; fi
+fi
+if [ "$EFFECTIVE_PUSH" = "false" ] || [ -n "$BUILD_CACHE_DIR" ] || ! command -v buildkitd >/dev/null 2>&1; then
+  start_dockerd
+else
+  info "Docker daemon: not needed (BuildKit pushes directly)"
+fi
 
 # Configure DHI registry credentials if provided via environment variables
 if [ -n "$DHI_USERNAME" ] && [ -n "$DHI_PASSWORD" ]; then
   info "Configuring DHI registry credentials"
-  echo "$DHI_PASSWORD" | docker login dhi.io -u "$DHI_USERNAME" --password-stdin >/dev/null 2>&1 || true
+  add_registry_auth dhi.io "$DHI_USERNAME" "$DHI_PASSWORD" || true
 fi
 
 # Configure an external private container registry if the app has set
@@ -122,10 +131,10 @@ if [ -z "$EXT_URL$EXT_USER$EXT_PASS" ] && [ -n "$BUILD_VARS" ] && [ "$BUILD_VARS
 fi
 if [ -n "$EXT_URL" ] && [ -n "$EXT_USER" ] && [ -n "$EXT_PASS" ]; then
   info "Configuring external registry credentials for $EXT_URL"
-  if echo "$EXT_PASS" | docker login "$EXT_URL" -u "$EXT_USER" --password-stdin >/dev/null 2>&1; then
-    success "Logged in to $EXT_URL as $EXT_USER"
+  if add_registry_auth "$EXT_URL" "$EXT_USER" "$EXT_PASS"; then
+    success "Configured credentials for $EXT_URL as $EXT_USER"
   else
-    error "Failed to log in to $EXT_URL as $EXT_USER (continuing; private FROM pulls will fail)"
+    error "Failed to configure credentials for $EXT_URL as $EXT_USER (continuing; private FROM pulls will fail)"
   fi
 fi
 
@@ -319,6 +328,7 @@ EOF
   if [ "$BUILDKIT_CONFIGURED" = "false" ]; then
     info "BuildKit daemon failed ($BUILDKIT_ERROR), falling back to docker driver"
     docker rm -f buildkitd >/dev/null 2>&1 || true
+    start_dockerd
     docker buildx create --name build --driver docker --use >/dev/null 2>&1 || true
   fi
 
@@ -356,11 +366,13 @@ elif [ -n "$CACHE_IMAGE" ] || [ -n "$S3_CACHE_BUCKET" ] || command -v buildkitd 
     fi
   fi
   if [ "$BUILDKIT_LOCAL" = "false" ]; then
+    start_dockerd
     docker buildx create --name build --driver docker-container --driver-opt network=host --driver-opt image="$BUILDKIT_IMAGE" --use >/dev/null 2>&1 || true
   fi
 
 else
   # No cache configured - use docker's built-in buildkit
+  start_dockerd
   docker buildx create --name build --driver docker --use >/dev/null 2>&1 || true
 fi
 
