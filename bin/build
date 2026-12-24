@@ -568,6 +568,7 @@ detect_ports() {
   fi
 
   if [ -z "$ports_json" ]; then
+    "$BUILDPACK_DIR/bin/start-dockerd" >/dev/null 2>&1 || true
     docker pull "$image" >/dev/null 2>&1 || true
     # Get exposed ports from image config
     ports_json=$(docker inspect "$image" --format='{{json .Config.ExposedPorts}}' 2>/dev/null || echo "")
