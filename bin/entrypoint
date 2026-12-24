@@ -322,13 +322,15 @@ EOF
     docker buildx create --name build --driver docker --use >/dev/null 2>&1 || true
   fi
 
-elif [ -n "$CACHE_IMAGE" ] || [ -n "$S3_CACHE_BUCKET" ]; then
+elif [ -n "$CACHE_IMAGE" ] || [ -n "$S3_CACHE_BUCKET" ] || command -v buildkitd >/dev/null 2>&1; then
   # Registry cache configured - need docker-container driver for cache export
   # Use network=host so BuildKit container can resolve DNS and reach apt/npm/etc
   if [ -n "$S3_CACHE_BUCKET" ]; then
     info "BuildKit mode: S3 cache ($S3_CACHE_BUCKET)"
-  else
+  elif [ -n "$CACHE_IMAGE" ]; then
     info "BuildKit mode: registry cache ($CACHE_IMAGE)"
+  else
+    info "BuildKit mode: local state only"
   fi
   BUILDKIT_LOCAL=false
   if command -v buildkitd >/dev/null 2>&1; then
