@@ -98,11 +98,21 @@ add_registry_auth() {
     "$config_dir/config.json" > "$config_dir/config.json.tmp" && mv "$config_dir/config.json.tmp" "$config_dir/config.json"
 }
 
+BUILDKIT_USABLE=false
+if command -v buildkitd >/dev/null 2>&1; then
+  MOUNT_PROBE=$(mktemp -d)
+  if mount -t tmpfs tmpfs "$MOUNT_PROBE" 2>/dev/null; then
+    umount "$MOUNT_PROBE"
+    BUILDKIT_USABLE=true
+  fi
+  rmdir "$MOUNT_PROBE" 2>/dev/null || true
+fi
+
 EFFECTIVE_PUSH="${PUSH_IMAGE:-}"
 if [ -z "$EFFECTIVE_PUSH" ]; then
   if [[ "$OUTPUT_IMAGE" == *":local" ]]; then EFFECTIVE_PUSH=false; else EFFECTIVE_PUSH=true; fi
 fi
-if [ "$EFFECTIVE_PUSH" = "false" ] || [ -n "$BUILD_CACHE_DIR" ] || ! command -v buildkitd >/dev/null 2>&1; then
+if [ "$EFFECTIVE_PUSH" = "false" ] || [ -n "$BUILD_CACHE_DIR" ] || [ "$BUILDKIT_USABLE" != "true" ]; then
   start_dockerd
 else
   info "Docker daemon: not needed (BuildKit pushes directly)"
@@ -332,7 +342,7 @@ EOF
     docker buildx create --name build --driver docker --use >/dev/null 2>&1 || true
   fi
 
-elif [ -n "$CACHE_IMAGE" ] || [ -n "$S3_CACHE_BUCKET" ] || command -v buildkitd >/dev/null 2>&1; then
+elif [ -n "$CACHE_IMAGE" ] || [ -n "$S3_CACHE_BUCKET" ] || [ "$BUILDKIT_USABLE" = "true" ]; then
   # Registry cache configured - need docker-container driver for cache export
   # Use network=host so BuildKit container can resolve DNS and reach apt/npm/etc
   if [ -n "$S3_CACHE_BUCKET" ]; then
@@ -343,7 +353,7 @@ elif [ -n "$CACHE_IMAGE" ] || [ -n "$S3_CACHE_BUCKET" ] || command -v buildkitd 
     info "BuildKit mode: local state only"
   fi
   BUILDKIT_LOCAL=false
-  if command -v buildkitd >/dev/null 2>&1; then
+  if [ "$BUILDKIT_USABLE" = "true" ]; then
     mkdir -p /run/buildkit /etc/buildkit /var/lib/docker/buildkitd
     echo 'insecure-entitlements = ["network.host"]' > /etc/buildkit/buildkitd.toml
     buildkitd --addr unix:///run/buildkit/buildkitd.sock --root /var/lib/docker/buildkitd \
