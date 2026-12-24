@@ -106,6 +106,13 @@ assert "BUILD_META is not passed through" \
   '! grep -q "^ENV BUILD_META=" "$DOCKERFILE"' \
   "$(grep 'BUILD_META' "$DOCKERFILE")"
 
+export LYNGPACKS_VERSION="0.0.999"
+: > "$DOCKERFILE"
+inject_custom_env_vars "$DOCKERFILE"
+assert "LYNGPACKS_VERSION is not passed through" \
+  '! grep -q "PACKS_VERSION=" "$DOCKERFILE"' \
+  "$(grep 'PACKS_VERSION' "$DOCKERFILE")"
+
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
 [ "$TESTS_FAILED" -eq 0 ] || exit 1
