@@ -37,6 +37,16 @@ java_detect_build_tool() {
   fi
 }
 
+java_maven_version() {
+  local build_dir="$1"
+  [ -f "$build_dir/system.properties" ] || return 0
+  local v
+  v=$(grep -E "^maven\.version" "$build_dir/system.properties" | head -1 | cut -d'=' -f2 | tr -d '[:space:]')
+  if echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'; then
+    echo "$v"
+  fi
+}
+
 # Generate builder stage for Java (Maven/Gradle)
 # Args: dockerfile_path, build_dir, build_command, is_dhi
 java_generate_builder() {
@@ -52,15 +62,31 @@ java_generate_builder() {
   local maven_id=$(get_cache_id maven)
   local gradle_id=$(get_cache_id gradle)
 
+  local maven_version=""
+  local maven_wrapper=false
+  if [ "$build_tool" = "maven" ]; then
+    maven_version=$(java_maven_version "$build_dir")
+    if [ -z "$maven_version" ] && [ -f "$build_dir/mvnw" ] && [ -f "$build_dir/.mvn/wrapper/maven-wrapper.properties" ]; then
+      maven_wrapper=true
+    fi
+  fi
+
   # For DHI: install Maven or Gradle (eclipse-temurin JDK doesn't include build tools)
   if [ "$is_dhi" = "true" ]; then
     if [ "$build_tool" = "gradle" ]; then
-      cat >> "$dockerfile" <<'EOF'
+      if [ ! -f "$build_dir/gradlew" ]; then
+        cat >> "$dockerfile" <<'EOF'
 # Install Gradle (DHI eclipse-temurin only has JDK, not build tools)
 RUN apt-get update && apt-get install -y --no-install-recommends gradle \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 EOF
-    else
+      fi
+    elif [ -n "$maven_version" ]; then
+      cat >> "$dockerfile" <<'EOF'
+RUN apt-get update && apt-get install -y --no-install-recommends curl gzip \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+EOF
+    elif [ "$maven_wrapper" = "false" ]; then
       cat >> "$dockerfile" <<'EOF'
 # Install Maven (DHI eclipse-temurin only has JDK, not build tools)
 RUN apt-get update && apt-get install -y --no-install-recommends maven \
@@ -76,146 +102,108 @@ ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
 EOF
 
   if [ "$build_tool" = "maven" ]; then
-    # Maven: copy pom.xml first for layer caching
+    local mvn_cmd="mvn"
+    local mount=""
+    if [ "$USE_CACHE_MOUNTS" = "true" ]; then
+      mount="--mount=type=cache,id=${maven_id},target=/root/.m2/repository,sharing=shared \\
+    "
+    fi
+
+    if [ -n "$maven_version" ]; then
+      info "Using Maven ${maven_version} from system.properties"
+      cat >> "$dockerfile" <<EOF
+
+RUN mkdir -p /opt/maven \\
+    && curl -fsSL "https://archive.apache.org/dist/maven/maven-${maven_version%%.*}/${maven_version}/binaries/apache-maven-${maven_version}-bin.tar.gz" \\
+    | tar -xz -C /opt/maven --strip-components=1
+ENV PATH="/opt/maven/bin:\${PATH}"
+EOF
+    elif [ "$maven_wrapper" = "true" ]; then
+      mvn_cmd="./mvnw"
+      info "Using Maven Wrapper (mvnw)"
+      cat >> "$dockerfile" <<'EOF'
+
+COPY --chmod=755 mvnw ./
+COPY .mvn/wrapper/ .mvn/wrapper/
+RUN ./mvnw -v -B
+EOF
+    fi
+
     cat >> "$dockerfile" <<'EOF'
 
 # Copy pom.xml for layer caching (dependencies cached if pom.xml unchanged)
-COPY pom.xml ./
 EOF
+    [ -d "$build_dir/.mvn" ] && echo "COPY .mvn/ .mvn/" >> "$dockerfile"
+    echo "COPY --parents --exclude=**/target --exclude=**/node_modules **/pom.xml ./" >> "$dockerfile"
 
-    if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-      # BuildKit cache mount for Maven
-      cat >> "$dockerfile" <<EOF
+    cat >> "$dockerfile" <<EOF
 
-# Download dependencies using system maven (cached if pom.xml unchanged)
-RUN --mount=type=cache,id=${maven_id},target=/root/.m2/repository,sharing=shared \\
-    mvn dependency:go-offline -B || true
+# Download dependencies (cached if pom.xml unchanged)
+RUN ${mount}${mvn_cmd} dependency:go-offline -B -DexcludeReactor=true || true
 
 # Copy rest of source code
 COPY . .
-EOF
-      if [ -n "$build_command" ]; then
-        cat >> "$dockerfile" <<EOF
 
-RUN --mount=type=cache,id=${maven_id},target=/root/.m2/repository,sharing=shared \\
-    ${build_command} \\
+# Build and cleanup source files
+RUN ${mount}${build_command:-${mvn_cmd} package -DskipTests -B} \\
     && (rm -rf .git .github .gitignore src/ .mvn/ mvnw* pom.xml 2>/dev/null || true)
 EOF
-      else
-        cat >> "$dockerfile" <<EOF
-
-# Build and cleanup source files (use system maven for consistency)
-RUN --mount=type=cache,id=${maven_id},target=/root/.m2/repository,sharing=shared \\
-    mvn package -DskipTests -B \\
-    && (rm -rf .git .github .gitignore src/ .mvn/ mvnw* pom.xml 2>/dev/null || true)
-EOF
-      fi
-    else
-      # No cache mounts
-      cat >> "$dockerfile" <<'EOF'
-
-# Download dependencies using system maven
-RUN mvn dependency:go-offline -B || true
-
-# Copy rest of source code
-COPY . .
-EOF
-      if [ -n "$build_command" ]; then
-        cat >> "$dockerfile" <<EOF
-
-RUN ${build_command} \\
-    && (rm -rf .git .github .gitignore src/ .mvn/ mvnw* pom.xml 2>/dev/null || true)
-EOF
-      else
-        cat >> "$dockerfile" <<'EOF'
-
-# Build and cleanup source files (use system maven for consistency)
-RUN mvn package -DskipTests -B \
-    && (rm -rf .git .github .gitignore src/ .mvn/ mvnw* pom.xml 2>/dev/null || true)
-EOF
-      fi
-    fi
   else
     # Gradle: detect if gradlew exists (use wrapper for correct Gradle version)
     local gradle_cmd="gradle"
+    local mount=""
+    if [ "$USE_CACHE_MOUNTS" = "true" ]; then
+      mount="--mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
+    "
+    fi
+
     if [ -f "$build_dir/gradlew" ]; then
       gradle_cmd="./gradlew"
       info "Using Gradle Wrapper (gradlew)"
+      cat >> "$dockerfile" <<'EOF'
+
+COPY --chmod=755 gradlew ./
+COPY gradle/wrapper/ gradle/wrapper/
+RUN ./gradlew --version --no-daemon
+EOF
     fi
 
-    # Copy Gradle build files first for layer caching
-    # Include gradle wrapper if present
-    if [ -f "$build_dir/gradlew" ]; then
-      cat >> "$dockerfile" <<'EOF'
-
-# Copy Gradle wrapper and build files for layer caching
-COPY gradlew ./
-COPY gradle/ gradle/
-COPY build.gradle* settings.gradle* ./
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
+    cat >> "$dockerfile" <<'EOF'
 
 # Copy Gradle build files for layer caching (dependencies cached if build files unchanged)
-COPY build.gradle* settings.gradle* ./
+COPY --parents --exclude=**/build --exclude=**/.gradle --exclude=**/node_modules **/build.gradle* **/settings.gradle* **/gradle.propertie[s] ./
 EOF
-    fi
+    [ -d "$build_dir/gradle" ] && echo "COPY gradle/ gradle/" >> "$dockerfile"
+    [ -d "$build_dir/buildSrc" ] && echo "COPY buildSrc/ buildSrc/" >> "$dockerfile"
+    [ -d "$build_dir/build-logic" ] && echo "COPY build-logic/ build-logic/" >> "$dockerfile"
 
-    if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-      # BuildKit cache mount for Gradle
-      cat >> "$dockerfile" <<EOF
+    cat >> "$dockerfile" <<EOF
+COPY <<'LPEOF' /tmp/lp-dependencies.gradle
+allprojects {
+    tasks.register("lpDependencies") {
+        def resolvable = project.configurations.matching { it.canBeResolved }
+        doLast {
+            resolvable.each { c ->
+                try {
+                    c.files
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+}
+LPEOF
 
 # Download dependencies using gradle (cached if build files unchanged)
-RUN --mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
-    --mount=type=cache,id=${gradle_id}-wrapper,target=/root/.gradle/wrapper,sharing=shared \\
-    ${gradle_cmd} dependencies --no-daemon || true
+RUN ${mount}${gradle_cmd} --init-script /tmp/lp-dependencies.gradle lpDependencies --no-daemon -Dorg.gradle.configuration-cache=false || true
 
 # Copy rest of source code
 COPY . .
-EOF
-      if [ -n "$build_command" ]; then
-        cat >> "$dockerfile" <<EOF
-
-RUN --mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
-    --mount=type=cache,id=${gradle_id}-wrapper,target=/root/.gradle/wrapper,sharing=shared \\
-    ${build_command} \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
-EOF
-      else
-        cat >> "$dockerfile" <<EOF
 
 # Build and cleanup source files
-RUN --mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
-    --mount=type=cache,id=${gradle_id}-wrapper,target=/root/.gradle/wrapper,sharing=shared \\
-    ${gradle_cmd} build -x test --no-daemon \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
+RUN ${mount}${build_command:-${gradle_cmd} build -x test --no-daemon} \\
+    && (rm -rf .git .github .gitignore .gradle src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
 EOF
-      fi
-    else
-      # No cache mounts
-      cat >> "$dockerfile" <<EOF
-
-# Download dependencies using gradle
-RUN ${gradle_cmd} dependencies --no-daemon || true
-
-# Copy rest of source code
-COPY . .
-EOF
-      if [ -n "$build_command" ]; then
-        cat >> "$dockerfile" <<EOF
-
-RUN ${build_command} \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
-EOF
-      else
-        cat >> "$dockerfile" <<EOF
-
-# Build and cleanup source files
-RUN ${gradle_cmd} build -x test --no-daemon \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
-EOF
-      fi
-    fi
   fi
 
   # For DHI: copy jar to known location (distroless can't expand globs)
