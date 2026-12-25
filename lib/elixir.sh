@@ -165,6 +165,37 @@ ${run_prefix} ${build_steps}
 EOF
 }
 
+elixir_generate_runtime_base() {
+  local dockerfile="$1"
+  local runtime_image="$2"
+  local uses_releases="$3"
+  local npm_copies="$4"
+
+  cat >> "$dockerfile" <<EOF
+
+FROM ${runtime_image}
+
+RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
+    getent passwd 1000 >/dev/null 2>&1 || useradd -u 1000 -g 1000 -m miget; \\
+    mkdir -p /home/miget && chown 1000:1000 /home/miget
+EOF
+
+  if [ "$uses_releases" != "true" ]; then
+    cat >> "$dockerfile" <<EOF
+
+# Install git (needed for git dependency verification at runtime)
+RUN ${APT_EOL_FIX} \\
+    && apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+EOF
+  fi
+
+  cat >> "$dockerfile" <<EOF
+
+WORKDIR /app
+${npm_copies}COPY --from=builder --chown=1000:1000 /build /app
+EOF
+}
+
 # Generate runtime stage for Elixir
 # Args: dockerfile_path, mix_env, uses_releases
 elixir_generate_runtime() {
@@ -187,10 +218,6 @@ EOF
     cat >> "$dockerfile" <<EOF
 ENV HEX_HOME=/app/.hex
 ENV MIX_HOME=/app/.mix
-
-# Install git (needed for git dependency verification at runtime)
-RUN ${APT_EOL_FIX} \\
-    && apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 EOF
   fi
 }
