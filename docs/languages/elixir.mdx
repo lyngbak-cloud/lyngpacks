@@ -49,24 +49,23 @@ WORKDIR /build
 ENV MIX_ENV=prod
 ENV ERL_FLAGS="-noinput"
 
+# Install Hex and Rebar
+RUN mix local.hex --force && mix local.rebar --force
+
 # Layer caching: copy dependency files first
 COPY mix.exs mix.lock* ./
 COPY config ./config/
 
-# Install Hex, Rebar, and fetch dependencies
-RUN mix local.hex --force \
-    && mix local.rebar --force \
-    && mix deps.get --only prod
-
-# Compile dependencies separately
-RUN mix deps.compile
+# Fetch and compile dependencies
+RUN mix deps.get --only prod \
+    && mix deps.compile
 
 # Copy source code
 COPY . .
 
 # Compile and build release
-RUN mix compile
-RUN mix release
+RUN mix compile \
+    && mix release
 
 # Runtime stage
 FROM elixir:1.18.4-slim
@@ -78,14 +77,15 @@ COPY --from=builder --chown=1000:1000 /build /app
 
 If `mix.exs` contains a `:phoenix` dependency, Lyngpacks automatically:
 
-1. Copies `config/` early (needed for dependency compilation)
-2. Compiles assets using `mix assets.deploy` (or falls back to npm-based asset pipeline)
-3. Runs `mix phx.digest` for static file fingerprinting
+1. Compiles assets using `mix assets.deploy` (or falls back to npm-based asset pipeline)
+2. Runs `mix phx.digest` for static file fingerprinting
+
+If `mix.exs` references `:esbuild` or `:tailwind`, their binaries are installed together with the dependencies, so a source-only change does not download them again.
 
 ```dockerfile
 # Phoenix asset compilation
-RUN mix compile
-RUN if [ -d "assets" ]; then \
+RUN mix compile \
+    && if [ -d "assets" ]; then \
       mix assets.deploy 2>/dev/null || \
       (cd assets && npm install && npm run deploy && cd .. && mix phx.digest); \
     fi
@@ -93,7 +93,7 @@ RUN if [ -d "assets" ]; then \
 
 ### Umbrella Project Detection
 
-If an `apps/` directory exists, Lyngpacks detects an umbrella project and copies child `mix.exs` files for proper dependency resolution.
+If an `apps/` directory exists, Lyngpacks detects an umbrella project and copies each child `apps/<name>/mix.exs` (and `apps/<name>/config/` when present) to its own path for proper dependency resolution.
 
 ### Mix Releases
 
@@ -105,7 +105,7 @@ Lyngpacks detects if the project uses [Mix releases](https://hexdocs.pm/mix/Mix.
 
 When releases are **not** used:
 
-- Hex and Mix are copied to the runtime image
+- The Mix home (Hex archive and Rebar) ships in `/app/.mix`, with `MIX_HOME=/app/.mix` and `HEX_HOME=/app/.hex`
 - Git is installed at runtime (needed for git dependency verification)
 - `mix phx.server` is used as the run command
 
@@ -143,13 +143,13 @@ Dependencies are cached by copying `mix.exs` and `mix.lock` before the full sour
 |-------------|---------|
 | `mix.exs` | Project definition with dependencies |
 | `mix.lock` | Locked dependency versions |
-| `config/` | Configuration (Phoenix needs this for deps.compile) |
+| `config/` | Configuration (loaded by Mix when compiling dependencies) |
 
 | Scenario | Dependency Install |
 |----------|-------------------|
 | First build | Runs |
 | Source code change only | **Cached** |
-| mix.exs/mix.lock change | Runs |
+| mix.exs/mix.lock/config change | Runs |
 
 ### BUILD_CACHE_DIR
 

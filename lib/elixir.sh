@@ -78,6 +78,13 @@ ENV HEX_HOME=/root/.hex
 ENV MIX_HOME=/root/.mix
 EOF
 
+  if [ "$USE_CACHE_MOUNTS" != "true" ]; then
+    cat >> "$dockerfile" <<'EOF'
+
+RUN mix local.hex --force && mix local.rebar --force
+EOF
+  fi
+
   # Copy dependency files first for layer caching
   cat >> "$dockerfile" <<'EOF'
 
@@ -88,161 +95,74 @@ EOF
   # For umbrella projects, copy all child mix.exs files
   if [ -d "$build_dir/apps" ]; then
     info "Detected Elixir umbrella project"
-    cat >> "$dockerfile" <<'EOF'
-COPY apps/*/mix.exs ./apps/
-EOF
+    local child child_name
+    for child in "$build_dir"/apps/*/mix.exs; do
+      [ -f "$child" ] || continue
+      child_name=$(basename "$(dirname "$child")")
+      echo "COPY apps/${child_name}/mix.exs ./apps/${child_name}/" >> "$dockerfile"
+      if [ -d "$build_dir/apps/${child_name}/config" ]; then
+        echo "COPY apps/${child_name}/config ./apps/${child_name}/config/" >> "$dockerfile"
+      fi
+    done
   fi
 
-  # For Phoenix projects, copy config early (needed for deps.compile)
-  if [ "$is_phoenix" = "true" ] && [ -d "$build_dir/config" ]; then
+  if [ -d "$build_dir/config" ]; then
     cat >> "$dockerfile" <<'EOF'
 COPY config ./config/
 EOF
   fi
 
-  if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    # BuildKit cache mounts for Hex and Mix deps
-    cat >> "$dockerfile" <<EOF
-
-# Install Hex and Rebar, then fetch dependencies (cached if mix.exs/mix.lock unchanged)
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    mix local.hex --force \\
-    && mix local.rebar --force \\
-    && mix deps.get --only ${mix_env}
-
-# Compile dependencies (cached separately from app code)
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    mix deps.compile
-
-# Copy rest of source code
-COPY . .
-EOF
-
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Build with custom command
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    ${build_command}
-EOF
-    elif [ "$is_phoenix" = "true" ]; then
-      # Phoenix: compile assets and create digest
-      cat >> "$dockerfile" <<EOF
-
-# Compile Elixir code
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    mix compile
-
-# Compile Phoenix assets (if assets directory exists)
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    if [ -d "assets" ]; then \\
-      mix assets.deploy 2>/dev/null || (cd assets && npm install && npm run deploy && cd .. && mix phx.digest); \\
-    fi
-EOF
-      if [ "$uses_releases" = "true" ]; then
-        cat >> "$dockerfile" <<EOF
-
-# Build release
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    mix release
-EOF
-      fi
-    else
-      # Plain Elixir project
-      cat >> "$dockerfile" <<EOF
-
-# Compile Elixir code
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    mix compile
-EOF
-      if [ "$uses_releases" = "true" ]; then
-        cat >> "$dockerfile" <<EOF
-
-# Build release
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    mix release
-EOF
-      fi
-    fi
-
-    # Only copy hex/mix if NOT using releases (releases are self-contained)
-    if [ "$uses_releases" != "true" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Copy Hex/Mix to build dir for runtime (needed by mix phx.server)
-RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
-    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
-    cp -r /root/.hex /build/.hex && cp -r /root/.mix /build/.mix
-EOF
-    fi
-  else
-    # No cache mounts
-    cat >> "$dockerfile" <<EOF
-
-# Install Hex and Rebar, then fetch dependencies
-RUN mix local.hex --force \\
-    && mix local.rebar --force \\
-    && mix deps.get --only ${mix_env} \\
-    && mix deps.compile
-
-# Copy rest of source code
-COPY . .
-EOF
-
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Build with custom command
-RUN ${build_command}
-EOF
-    elif [ "$is_phoenix" = "true" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Compile Elixir and Phoenix assets
-RUN mix compile \\
-    && if [ -d "assets" ]; then \\
-         mix assets.deploy 2>/dev/null || (cd assets && npm install && npm run deploy && cd .. && mix phx.digest); \\
-       fi
-EOF
-      if [ "$uses_releases" = "true" ]; then
-        cat >> "$dockerfile" <<'EOF'
-
-# Build release
-RUN mix release
-EOF
-      fi
-    else
-      cat >> "$dockerfile" <<'EOF'
-
-# Compile Elixir code
-RUN mix compile
-EOF
-      if [ "$uses_releases" = "true" ]; then
-        cat >> "$dockerfile" <<'EOF'
-
-# Build release
-RUN mix release
-EOF
-      fi
-    fi
-
-    # Only copy hex/mix if NOT using releases (releases are self-contained)
-    if [ "$uses_releases" != "true" ]; then
-      cat >> "$dockerfile" <<'EOF'
-
-# Copy Hex/Mix to build dir for runtime (needed by mix phx.server)
-RUN cp -r /root/.hex /build/.hex && cp -r /root/.mix /build/.mix
-EOF
-    fi
+  local deps_steps="mix deps.get --only ${mix_env} \\
+    && mix deps.compile"
+  if [ -f "$build_dir/mix.exs" ] && grep -q ":esbuild" "$build_dir/mix.exs"; then
+    deps_steps="${deps_steps} \\
+    && { mix esbuild.install --if-missing || true; }"
   fi
+  if [ -f "$build_dir/mix.exs" ] && grep -q ":tailwind" "$build_dir/mix.exs"; then
+    deps_steps="${deps_steps} \\
+    && { mix tailwind.install --if-missing || true; }"
+  fi
+  if [ "$uses_releases" != "true" ]; then
+    deps_steps="${deps_steps} \\
+    && cp -r /root/.mix /build/.mix && mkdir -p /build/.hex"
+  fi
+
+  local build_steps
+  if [ -n "$build_command" ]; then
+    build_steps="${build_command}"
+  elif [ "$is_phoenix" = "true" ]; then
+    build_steps="mix compile \\
+    && if [ -d \"assets\" ]; then \\
+         mix assets.deploy 2>/dev/null || (cd assets && npm install && npm run deploy && cd .. && mix phx.digest); \\
+       fi"
+  else
+    build_steps="mix compile"
+  fi
+  if [ -z "$build_command" ] && [ "$uses_releases" = "true" ]; then
+    build_steps="${build_steps} \\
+    && mix release"
+  fi
+
+  local run_prefix="RUN"
+  if [ "$USE_CACHE_MOUNTS" = "true" ]; then
+    run_prefix="RUN --mount=type=cache,id=${hex_id},target=/root/.hex,sharing=shared \\
+    --mount=type=cache,id=${mix_id},target=/root/.mix,sharing=shared \\
+   "
+    deps_steps="mix local.hex --force \\
+    && mix local.rebar --force \\
+    && ${deps_steps}"
+  fi
+
+  cat >> "$dockerfile" <<EOF
+
+# Fetch and compile dependencies (cached if mix.exs/mix.lock/config unchanged)
+${run_prefix} ${deps_steps}
+
+# Copy rest of source code
+COPY . .
+
+${run_prefix} ${build_steps}
+EOF
 }
 
 # Generate runtime stage for Elixir
@@ -264,19 +184,13 @@ EOF
     info "Using Elixir release (no hex/mix needed at runtime)"
   else
     # Without releases, mix phx.server needs hex/mix and git (for git deps verification)
-    # Copy from builder (we saved them from cache mount to /build/.hex and /build/.mix)
     cat >> "$dockerfile" <<EOF
-ENV HEX_HOME=/home/miget/.hex
-ENV MIX_HOME=/home/miget/.mix
+ENV HEX_HOME=/app/.hex
+ENV MIX_HOME=/app/.mix
 
 # Install git (needed for git dependency verification at runtime)
 RUN ${APT_EOL_FIX} \\
     && apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
-
-# Copy Hex/Mix from builder (needed by mix phx.server)
-RUN mkdir -p /home/miget/.hex /home/miget/.mix
-COPY --from=builder --chown=1000:1000 /build/.hex /home/miget/.hex
-COPY --from=builder --chown=1000:1000 /build/.mix /home/miget/.mix
 EOF
   fi
 }
