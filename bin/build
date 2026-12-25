@@ -1939,6 +1939,8 @@ else
     dotnet_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE"
   elif [ "$LANG_NORMALIZED" = "bun" ]; then
     bun_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "false" ""
+  elif [ "$LANG_NORMALIZED" = "elixir" ]; then
+    elixir_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$ELIXIR_USES_RELEASES" "$NODE_NPM_COPIES"
   else
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER
 
