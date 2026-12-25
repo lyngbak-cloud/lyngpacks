@@ -65,6 +65,9 @@ test-build-meta:
 	@echo "Running build-metadata helper tests..."
 	./test/test-build-meta.sh
 
+test-buildpacks:
+	./test/test-buildpacks.sh
+
 test-nodejs-builder:
 	./test/test-nodejs-builder.sh
 
@@ -133,7 +136,7 @@ test-dotnet:
 		-e OUTPUT_IMAGE=test-dotnet:latest \
 		$(FULL_IMAGE)
 
-test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder
+test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks
 	@echo "All tests passed ✓"
 
 clean:
