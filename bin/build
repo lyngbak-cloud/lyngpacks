@@ -1881,6 +1881,8 @@ if [ "$IS_DHI_IMAGE" = true ]; then
     nodejs_generate_nextjs_standalone_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "true" "$DHI_USER"
   elif [ "$LANG_NORMALIZED" = "ruby" ]; then
     ruby_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$EFFECTIVE_SOURCE_DIR" "$IS_DHI_IMAGE" "$DHI_USER"
+  elif [ "$LANG_NORMALIZED" = "bun" ]; then
+    bun_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "true" "$DHI_USER"
   else
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER
 
@@ -1903,6 +1905,8 @@ else
     php_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$EFFECTIVE_SOURCE_DIR"
   elif [ "$LANG_NORMALIZED" = ".net" ] || [ "$LANG_NORMALIZED" = "dotnet" ] || [ "$LANG_NORMALIZED" = "csharp" ]; then
     dotnet_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE"
+  elif [ "$LANG_NORMALIZED" = "bun" ]; then
+    bun_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "false" ""
   else
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER
 
