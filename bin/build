@@ -1913,6 +1913,8 @@ if [ "$IS_DHI_IMAGE" = true ]; then
     ruby_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$EFFECTIVE_SOURCE_DIR" "$IS_DHI_IMAGE" "$DHI_USER"
   elif [ "$LANG_NORMALIZED" = "bun" ]; then
     bun_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "true" "$DHI_USER"
+  elif [ "$LANG_NORMALIZED" = "python" ]; then
+    python_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$EFFECTIVE_SOURCE_DIR" "$IS_DHI_IMAGE" "$DHI_USER"
   else
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER
 
