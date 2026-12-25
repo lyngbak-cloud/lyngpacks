@@ -1869,6 +1869,12 @@ if [ "$USE_DHI" = "true" ]; then
   esac
 fi
 
+NODE_NPM_COPIES=""
+if [ "$NODEJS_NPM_INSTALLED" = "true" ] && [ "$NEXTJS_STANDALONE" != "true" ]; then
+  NODE_NPM_COPIES=$'COPY --from=builder /opt/npm /opt/npm\nCOPY --from=builder /opt/npm-bin /opt/npm-bin\n'
+  NODEJS_NPM_COPIED="true"
+fi
+
 if [ "$IS_DHI_IMAGE" = true ]; then
   # DHI runtime base - language-specific handlers or generic fallback
   if [ "$NEXTJS_STANDALONE" = "true" ]; then
@@ -1882,7 +1888,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
 FROM ${RUNTIME_IMAGE}
 
 WORKDIR /app
-COPY --from=builder --chown=${DHI_USER}:${DHI_USER} /build /app
+${NODE_NPM_COPIES}COPY --from=builder --chown=${DHI_USER}:${DHI_USER} /build /app
 DOCKERFILE_FOOTER
   fi
 else
@@ -1909,7 +1915,7 @@ RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
     mkdir -p /home/miget && chown 1000:1000 /home/miget
 
 WORKDIR /app
-COPY --from=builder --chown=1000:1000 /build /app
+${NODE_NPM_COPIES}COPY --from=builder --chown=1000:1000 /build /app
 DOCKERFILE_FOOTER
   fi
 fi

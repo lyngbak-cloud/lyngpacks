@@ -77,8 +77,9 @@ assert "packageManager npm wins over engines.npm" '[ "$(npm_setup_for pm "{\"pac
 assert "packageManager pnpm means no npm request" '[ -z "$(npm_setup_for pnpm "{\"packageManager\":\"pnpm@9.0.0\",\"engines\":{\"npm\":\"12.x\"}}")" ]'
 assert "range with spaces and || kept whole" '[ "$(npm_setup_for range "{\"engines\":{\"npm\":\">=10 <12 || 12.x\"}}")" = "npm pack \"npm@>=10 <12 || 12.x\"" ]'
 assert "shell characters ignored" '[ -z "$(npm_setup_for bad "{\"engines\":{\"npm\":\"1; rm -rf /\"}}")" ]'
-assert "npm set up in both npm branches" '[ "$(npm_setup_for both "{\"engines\":{\"npm\":\"12.x\"}}" | wc -l | tr -d " ")" -eq 1 ] && [ "$(instructions "$TMP/pj-both/Dockerfile" | grep "^RUN " | grep -o "npm pack" | wc -l | tr -d " ")" -eq 2 ]'
-assert "requested npm first on PATH for the whole RUN" 'instructions "$TMP/pj-both/Dockerfile" | grep "^RUN " | grep -q "export PATH=\"/opt/npm-bin:\$PATH\" && npm --version && npm ci --include=dev"'
+npm_setup_for both "{\"engines\":{\"npm\":\"12.x\"}}" >/dev/null
+assert "npm set up once, in its own step before the source" '[ "$(instructions "$TMP/pj-both/Dockerfile" | grep -c "npm pack")" -eq 1 ] && instructions "$TMP/pj-both/Dockerfile" | grep -E "^(RUN npm_dir|COPY \. \.)" | head -1 | grep -q "npm pack"'
+assert "requested npm first on PATH before the install" 'instructions "$TMP/pj-both/Dockerfile" | grep -E "^(ENV PATH=|COPY \. \.)" | head -1 | grep -qx "ENV PATH=\"/opt/npm-bin:\${PATH}\""'
 
 mkdir -p "$TMP/pj-yarn"
 echo "{\"engines\":{\"npm\":\"12.x\"}}" > "$TMP/pj-yarn/package.json"
