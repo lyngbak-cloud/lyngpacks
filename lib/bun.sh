@@ -74,68 +74,107 @@ bun_generate_builder() {
   # Check for build script
   local has_build=$(bun_has_build_script "$build_dir" && echo "true" || echo "false")
 
-  # Detect lockfile type (bun.lockb is binary, bun.lock is text)
-  local lockfile="bun.lockb"
-  if [ -f "$build_dir/bun.lock" ]; then
-    lockfile="bun.lock"
+  local manifest_first=true
+  if bun_install_needs_source "$build_dir"; then
+    manifest_first=false
+    info "bun install needs the full source (workspaces, patches, local deps or install scripts)"
   fi
 
-  # Copy dependency files first for layer caching
-  cat >> "$dockerfile" <<EOF
+  if [ "$manifest_first" = "true" ]; then
+    cat >> "$dockerfile" <<'EOF'
 
 # Copy dependency files for layer caching
-COPY package.json ${lockfile}* ./
+COPY package.json bun.lock* bunfig.toml* .npmrc* ./
 EOF
+  else
+    cat >> "$dockerfile" <<'EOF'
+
+# Copy source code
+COPY . .
+EOF
+  fi
 
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    # BuildKit cache mount for Bun cache
     cat >> "$dockerfile" <<EOF
 
 # Install dependencies (cached if package.json/lockfile unchanged)
-RUN --mount=type=cache,id=${bun_id},target=/root/.bun/install/cache,sharing=shared \\
-    bun install
-
-# Copy source code
-COPY . .
+RUN --mount=type=cache,id=${bun_id},target=/var/cache/bun-install,sharing=shared \\
+    BUN_INSTALL_CACHE_DIR=/var/cache/bun-install bun install && mkdir -p node_modules
 EOF
-
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Build with custom command
-RUN ${build_command}
-EOF
-    elif [ "$has_build" = "true" ]; then
-      cat >> "$dockerfile" <<'EOF'
-
-# Run build script
-RUN bun run build
-EOF
-    fi
   else
-    # No cache mounts
     cat >> "$dockerfile" <<'EOF'
 
 # Install dependencies
-RUN bun install
+RUN bun install && mkdir -p node_modules
+EOF
+  fi
+
+  if [ "$manifest_first" = "true" ]; then
+    cat >> "$dockerfile" <<'EOF'
 
 # Copy source code
 COPY . .
 EOF
+  fi
 
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
+  if [ -n "$build_command" ]; then
+    cat >> "$dockerfile" <<EOF
 
 # Build with custom command
 RUN ${build_command}
 EOF
-    elif [ "$has_build" = "true" ]; then
-      cat >> "$dockerfile" <<'EOF'
+  elif [ "$has_build" = "true" ]; then
+    cat >> "$dockerfile" <<'EOF'
 
 # Run build script
 RUN bun run build
 EOF
-    fi
+  fi
+}
+
+bun_install_needs_source() {
+  local build_dir="$1"
+
+  [ -f "$build_dir/package.json" ] || return 1
+  jq -e '
+    (.workspaces // null) != null
+    or (.patchedDependencies // null) != null
+    or ((.scripts // {}) | to_entries | any(.key | IN("preinstall", "install", "postinstall", "preprepare", "prepare", "postprepare")))
+    or ([.dependencies, .devDependencies, .optionalDependencies] | map(select(type == "object") | to_entries[] | .value | strings | test("^(file|link):")) | any)
+  ' "$build_dir/package.json" >/dev/null 2>&1
+}
+
+bun_generate_runtime_base() {
+  local dockerfile="$1"
+  local runtime_image="$2"
+  local is_dhi="$3"
+  local dhi_user="$4"
+
+  if [ "$is_dhi" = "true" ]; then
+    cat >> "$dockerfile" <<EOF
+
+# Runtime stage (Docker Hardened Image - uses ${dhi_user} user)
+FROM ${runtime_image}
+
+WORKDIR /app
+COPY --from=builder --chown=${dhi_user}:${dhi_user} /build/node_modules /app/node_modules
+COPY --from=builder --chown=${dhi_user}:${dhi_user} --exclude=node_modules /build /app
+EOF
+  else
+    cat >> "$dockerfile" <<EOF
+
+# Runtime stage
+FROM ${runtime_image}
+
+# Create non-root user with home directory
+RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
+    getent passwd 1000 >/dev/null 2>&1 || useradd -u 1000 -g 1000 -m miget; \\
+    mkdir -p /home/miget && chown 1000:1000 /home/miget
+
+WORKDIR /app
+COPY --from=builder --chown=1000:1000 /build/node_modules /app/node_modules
+COPY --from=builder --chown=1000:1000 --exclude=node_modules /build /app
+EOF
   fi
 }
 
