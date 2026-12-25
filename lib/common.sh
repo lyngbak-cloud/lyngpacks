@@ -89,6 +89,11 @@ is_valid_build_arg_name() {
   [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
 }
 
+compose_build_arg_entries() {
+  jq -j 'if type == "array" then map(capture("^(?<key>[^=]+)(=(?<value>.*))?$")) else to_entries end
+    | .[] | select(.value != null) | .key + "=" + (.value | tostring) + "\u0000"'
+}
+
 # Normalize a git repository reference to a canonical https URL:
 #   - convert scp-style git@host:org/repo to https://host/org/repo
 #   - strip a leading ssh:// or git@

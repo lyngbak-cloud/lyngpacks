@@ -928,13 +928,8 @@ if [ "$LANG_NORMALIZED" = "dockerfile" ]; then
     handle_build_failure 1 "No Dockerfile found"
   fi
 
+  RESOLVED_DOCKERFILE="$(cd "$(dirname "$RESOLVED_DOCKERFILE")" && pwd)/$(basename "$RESOLVED_DOCKERFILE")"
   info "Using: $RESOLVED_DOCKERFILE"
-
-  # Copy Dockerfile to build directory if it's outside (use -ef to check if same file)
-  if [ ! "$RESOLVED_DOCKERFILE" -ef "$BUILD_DIR/Dockerfile" ]; then
-    cp "$RESOLVED_DOCKERFILE" "$BUILD_DIR/Dockerfile"
-    RESOLVED_DOCKERFILE="$BUILD_DIR/Dockerfile"
-  fi
 
   header "Building"
 
@@ -959,7 +954,7 @@ if [ "$LANG_NORMALIZED" = "dockerfile" ]; then
   build_meta_label_flags "$BUILD_META_JSON"
   build_meta_arg_flags "$BUILD_META_JSON"
   build_latest_tag_flag "$OUTPUT_IMAGE"
-  if ! buildx_with_retry "$BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" -f Dockerfile -t "$OUTPUT_IMAGE" $LATEST_TAG_FLAG $BUILD_OUTPUT_FLAG "$EFFECTIVE_SOURCE_DIR"; then
+  if ! buildx_with_retry "$BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" -f "$RESOLVED_DOCKERFILE" -t "$OUTPUT_IMAGE" $LATEST_TAG_FLAG $BUILD_OUTPUT_FLAG "$EFFECTIVE_SOURCE_DIR"; then
     build_error=$(tail -20 "$BUILD_OUTPUT")
     rm -f "$BUILD_OUTPUT"
     handle_build_failure 1 "Docker build failed: $build_error"
@@ -1038,6 +1033,12 @@ if [ "$LANG_NORMALIZED" = "compose" ]; then
   # Enable BuildKit
   export DOCKER_BUILDKIT=1
 
+  BUILD_OUTPUT_FLAG="--push"
+  if [ "$PUSH_IMAGE" = "false" ]; then
+    BUILD_OUTPUT_FLAG="--load"
+  fi
+  BUILD_VAR_ARGS=("${BUILD_ARGS[@]}")
+
   # Build each service
   for SERVICE in $SERVICES_WITH_BUILD; do
     header "Building service: $SERVICE"
@@ -1054,13 +1055,27 @@ if [ "$LANG_NORMALIZED" = "compose" ]; then
     SERVICE_DOCKERFILE=$(yq eval ".services.${SERVICE}.build.dockerfile // \"Dockerfile\"" "$RESOLVED_COMPOSE")
 
     # Get build args
-    BUILD_ARGS=()
+    BUILD_ARGS=("${BUILD_VAR_ARGS[@]}")
     ARGS_YAML=$(yq eval ".services.${SERVICE}.build.args // {}" "$RESOLVED_COMPOSE")
     if [ "$ARGS_YAML" != "{}" ] && [ "$ARGS_YAML" != "null" ]; then
       while IFS= read -r -d '' arg_line; do
         [ -z "$arg_line" ] && continue
         BUILD_ARGS+=(--build-arg "$arg_line")
-      done < <(yq eval -o=json ".services.${SERVICE}.build.args" "$RESOLVED_COMPOSE" 2>/dev/null | jq -j 'to_entries[] | .key + "=" + (.value | tostring) + "\u0000"')
+      done < <(yq eval -o=json ".services.${SERVICE}.build.args" "$RESOLVED_COMPOSE" 2>/dev/null | compose_build_arg_entries)
+    fi
+
+    TARGET_FLAGS=()
+    SERVICE_TARGET=$(yq eval ".services.${SERVICE}.build.target // \"\"" "$RESOLVED_COMPOSE" 2>/dev/null)
+    if [ -n "$SERVICE_TARGET" ] && [ "$BUILD_TYPE" != "!!str" ]; then
+      TARGET_FLAGS=(--target "$SERVICE_TARGET")
+    fi
+
+    SERVICE_CACHE_FLAGS="$CACHE_FLAGS"
+    if [ -n "$S3_CACHE_PREFIX" ]; then
+      SERVICE_CACHE_FLAGS="${SERVICE_CACHE_FLAGS//,prefix=${S3_CACHE_PREFIX}/,prefix=${S3_CACHE_PREFIX},name=${SERVICE}}"
+    elif [ -n "$CACHE_IMAGE" ]; then
+      SERVICE_CACHE_FLAGS="${SERVICE_CACHE_FLAGS//type=registry,ref=${CACHE_IMAGE}${INSECURE_FLAG} /type=registry,ref=${CACHE_IMAGE}-${SERVICE}${INSECURE_FLAG} }"
+      SERVICE_CACHE_FLAGS="${SERVICE_CACHE_FLAGS//type=registry,ref=${CACHE_IMAGE},mode=/type=registry,ref=${CACHE_IMAGE}-${SERVICE},mode=}"
     fi
 
     # Generate image name: OUTPUT_IMAGE-{service}
@@ -1078,9 +1093,9 @@ if [ "$LANG_NORMALIZED" = "compose" ]; then
     build_meta_arg_flags "$BUILD_META_JSON"
     build_latest_tag_flag "$SERVICE_IMAGE"
     SERVICE_BUILD_OUTPUT=$(mktemp)
-    if buildx_with_retry "$SERVICE_BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" \
+    if buildx_with_retry "$SERVICE_BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $SERVICE_CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" "${TARGET_FLAGS[@]}" \
         -f "$FULL_BUILD_CONTEXT/$SERVICE_DOCKERFILE" \
-        -t "$SERVICE_IMAGE" $LATEST_TAG_FLAG --push \
+        -t "$SERVICE_IMAGE" $LATEST_TAG_FLAG $BUILD_OUTPUT_FLAG \
         "$FULL_BUILD_CONTEXT"; then
 
       add_image_result "$SERVICE_IMAGE"

@@ -79,9 +79,19 @@ if command -v jq >/dev/null 2>&1; then
 
   assert "keeps valid build arg"  '[[ "$flags" == *"NODE_ENV=production"* ]]' "flags=$flags"
   assert "drops dotted build arg" '[[ "$flags" != *"discovery.seed_hosts"* ]]' "flags=$flags"
+
+  map_args=$(printf '%s' '{"A":"1","FROMENV":null,"N":2}' | compose_build_arg_entries | tr '\0' '|')
+  list_args=$(printf '%s' '["LISTED=one","FROMENV","EQ=a=b","EMPTY="]' | compose_build_arg_entries | tr '\0' '|')
+  assert "compose map args"                   '[ "$map_args" = "A=1|N=2|" ]' "got=$map_args"
+  assert "compose list args"                  '[ "$list_args" = "LISTED=one|EQ=a=b|EMPTY=|" ]' "got=$list_args"
 else
   echo "  (skipping jq integration tests: jq not found)"
 fi
+
+assert "compose builds start from BUILD_VARS args" \
+  'grep -q '"'"'BUILD_ARGS=("${BUILD_VAR_ARGS\[@\]}")'"'"' "$ROOT_DIR/bin/build"'
+assert "user Dockerfile is built in place" \
+  '! grep -q -- '"'"'-f Dockerfile '"'"' "$ROOT_DIR/bin/build"'
 
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
