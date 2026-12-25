@@ -62,7 +62,7 @@ ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
 ENV SBT_OPTS="-Xmx2G -XX:MaxMetaspaceSize=512m"
 
 # Layer caching: copy sbt build files first
-COPY build.sbt ./
+COPY ["build.sbt","./"]
 COPY project/ project/
 
 # Download dependencies (cached if build files unchanged)
@@ -72,8 +72,8 @@ RUN sbt update || true
 COPY . .
 
 # Build and cleanup
-RUN sbt compile assembly \
-    && rm -rf src/ project/ build.sbt
+RUN sbt compile stage \
+    && rm -rf target/scala-* target/streams src/ project/ *.sbt
 
 # Runtime stage
 FROM eclipse-temurin:21-jre
@@ -89,7 +89,21 @@ Lyngpacks detects the application type and adjusts the build accordingly:
 |-----------|--------------|--------|
 | Play Framework (`PlayScala`/`PlayJava` in `build.sbt`) | `sbt compile stage` | `target/universal/stage/` |
 | sbt-native-packager (in `project/plugins.sbt`) | `sbt compile stage` | `target/universal/stage/` |
-| Standard sbt project | `sbt compile assembly` | `target/scala-*/app.jar` |
+| sbt-assembly (in `project/*.sbt`), no native-packager | `sbt compile assembly` | `target/scala-*/app.jar` |
+| Other sbt project | `sbt compile stage` | Defined by your `stage` task |
+
+For Play and sbt-native-packager apps, `target/scala-*`, `target/streams` and most of `target/resolution-cache` are removed after `stage`, as on Heroku. Set `KEEP_SBT_CACHE=true` to keep them.
+
+### sbt Configuration
+
+| Variable | Description |
+|----------|-------------|
+| `SBT_TASKS` | Tasks to run instead of `compile stage` |
+| `SBT_PRE_TASKS` | Deprecated. Tasks prepended to `SBT_TASKS` |
+| `SBT_CLEAN` | `true` prepends `clean` |
+| `SBT_PROJECT` | Prefixes every task with `<project>/` for multi-project builds |
+| `SBT_OPTS` | JVM options for sbt (a leading `-J` is stripped). Default: `-Xmx2G -XX:MaxMetaspaceSize=512m` |
+| `KEEP_SBT_CACHE` | `true` keeps compile output of Play and native-packager apps |
 
 ## Run Command
 
@@ -124,7 +138,7 @@ Dependencies are cached by copying sbt build definition files before the full so
 
 | Cached Files | Purpose |
 |-------------|---------|
-| `build.sbt` | Project build definition |
+| `*.sbt` in the project root | Project build definition |
 | `project/` | sbt plugins, build properties, Scala version |
 
 | Scenario | Dependency Install |
