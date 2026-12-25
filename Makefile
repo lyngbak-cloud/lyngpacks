@@ -1,4 +1,4 @@
-.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-nodejs test-python test-go test-rust test-dotnet clean install
+.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-go-builder test-nodejs test-python test-go test-rust test-dotnet clean install
 
 # Variables
 REGISTRY ?= lyngbak
@@ -71,6 +71,9 @@ test-buildpacks:
 test-nodejs-builder:
 	./test/test-nodejs-builder.sh
 
+test-go-builder:
+	./test/test-go-builder.sh
+
 test-php:
 	@echo "Running PHP build tests..."
 	./test/test-php.sh
@@ -136,7 +139,7 @@ test-dotnet:
 		-e OUTPUT_IMAGE=test-dotnet:latest \
 		$(FULL_IMAGE)
 
-test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks
+test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks test-go-builder
 	@echo "All tests passed ✓"
 
 clean:

@@ -91,9 +91,13 @@ Lyngpacks supports pre- and post-compile hooks:
 - `bin/go-pre-compile` - Runs before `go build`
 - `bin/go-post-compile` - Runs after `go build`
 
+### Vendored Modules and Workspaces
+
+If your project has `vendor/modules.txt`, a `go.work` file, or a `replace` directive pointing to a local directory, the dependency download step is skipped and the full source is copied before `go build`, because these builds need files beyond `go.mod` and `go.sum`.
+
 ### golang-migrate
 
-If `github.com/golang-migrate/migrate` is detected in `go.mod`, the `migrate` CLI tool is automatically installed in the builder stage.
+The `migrate` CLI is not installed automatically, matching the Heroku Go buildpack. To ship it, build it from a `bin/go-post-compile` hook: the hook runs in the build directory, which becomes `/app` in the runtime image.
 
 ### Linker Symbols
 
@@ -122,7 +126,7 @@ Binary names in Procfiles are automatically prefixed with `./` if they don't alr
 
 ### Docker Layer Caching
 
-Dependencies are downloaded in a separate layer. `go mod download` is only re-run when `go.mod` or `go.sum` changes.
+Dependencies are downloaded in a separate layer. `go mod download` is only re-run when `go.mod` or `go.sum` changes. Vendored and workspace projects skip this step.
 
 ### BuildKit Cache Mounts
 
