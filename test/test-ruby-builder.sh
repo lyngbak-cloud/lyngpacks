@@ -95,14 +95,6 @@ for gemfile in "gem 'x', path: 'vendor/x'" "ruby file: '.ruby-version'" "gem 'ra
   assert "manifest-first kept for: $gemfile" '! ruby_gemfile_needs_full_source "$APP"'
 done
 
-RUBY_STATE_DIR="$TMP/state" CACHE_KEY=app1 ruby_runtime_secret_key_base > "$TMP/s1"
-RUBY_STATE_DIR="$TMP/state" CACHE_KEY=app1 ruby_runtime_secret_key_base > "$TMP/s2"
-RUBY_STATE_DIR="$TMP/state" CACHE_KEY=app2 ruby_runtime_secret_key_base > "$TMP/s3"
-assert "runtime secret is 128 hex chars" 'grep -qE "^[0-9a-f]{128}$" "$TMP/s1"'
-assert "runtime secret persists per app" 'cmp -s "$TMP/s1" "$TMP/s2" && ! cmp -s "$TMP/s1" "$TMP/s3"'
-assert "runtime secret is not the build secret" '[ "$(cat "$TMP/s1")" != "$(CACHE_KEY=app1 ruby_build_secret_key_base)" ]'
-assert "runtime secret falls back to random" '[ -n "$(RUBY_STATE_DIR=/nonexistent/ro CACHE_KEY=app1 ruby_runtime_secret_key_base 2>/dev/null)" ]'
-
 ruby_generate_runtime_base "$TMP/rt" "ruby:3.4-slim" "$APP" false "" >/dev/null
 assert "runtime copies vendor/bundle first" '[ "$(line_of "$TMP/rt" "/build/vendor/bundle /app/vendor/bundle")" -lt "$(line_of "$TMP/rt" "exclude=vendor/bundle /build /app")" ]'
 ruby_generate_runtime_base "$TMP/rtd" "dhi.io/ruby:3.4" "$APP" true nonroot >/dev/null

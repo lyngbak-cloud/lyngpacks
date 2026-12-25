@@ -117,22 +117,6 @@ ruby_build_secret_key_base() {
   printf 'lyngpacks-build-secret-key-base:%s' "${CACHE_KEY:-default}" | sha256sum | cut -d' ' -f1
 }
 
-ruby_runtime_secret_key_base() {
-  local state_dir="${RUBY_STATE_DIR:-/var/lib/docker/lyngpacks}/${CACHE_KEY:-default}"
-  local file="$state_dir/secret_key_base"
-
-  if [ -s "$file" ]; then
-    cat "$file"
-    return
-  fi
-  local secret
-  secret=$(openssl rand -hex 64 2>/dev/null || head -c 64 /dev/urandom | xxd -p | tr -d '\n')
-  if mkdir -p "$state_dir" 2>/dev/null && (umask 077 && printf '%s' "$secret" > "$file.tmp") 2>/dev/null; then
-    mv "$file.tmp" "$file"
-  fi
-  printf '%s' "$secret"
-}
-
 # Generate builder stage for Ruby
 # Args: dockerfile_path, build_dir, build_command, bundle_without, secondary_lang (deprecated), is_dhi
 ruby_generate_builder() {
@@ -445,7 +429,7 @@ ruby_generate_runtime() {
 
   # Generate SECRET_KEY_BASE if not provided
   if [ -z "$secret_key_base" ]; then
-    secret_key_base=$(ruby_runtime_secret_key_base)
+    secret_key_base=$(openssl rand -hex 64 2>/dev/null || head -c 64 /dev/urandom | xxd -p | tr -d '\n')
   fi
 
   if [ "$is_dhi_image" = true ]; then
