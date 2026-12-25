@@ -12,7 +12,7 @@ go_get_images() {
     RUNTIME_IMAGE="dhi.io/golang:${version}"
   else
     BUILD_IMAGE="golang:${version}"
-    RUNTIME_IMAGE="debian:bookworm-slim"
+    RUNTIME_IMAGE="debian:trixie-slim"
   fi
 }
 

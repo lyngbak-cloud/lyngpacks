@@ -17,13 +17,13 @@ PHP version is resolved in the following priority order:
 | Source | Example |
 |--------|---------|
 | `.php-version` | `8.3` |
-| `composer.json` (`require.php`) | `"php": ">=8.2"` |
-| Default | `8.3` |
+| `composer.json` (`require.php`) | `"php": ">=8.3"` |
+| Default | `8.5` |
 
-Version constraints from `composer.json` (e.g., `>=8.2`, `^8.3`) are normalized to Docker-compatible versions.
+Version constraints from `composer.json` (e.g., `>=8.3`, `^8.4`) are normalized to Docker-compatible versions.
 
 <Note>
-Lyngpacks uses the FrankenPHP image for the PHP version you ask for, from 8.2 up. Older versions fall back to PHP 8.2 with a warning.
+Lyngpacks uses the FrankenPHP image for the PHP version you ask for, from 8.3 up. Older versions fall back to PHP 8.3 with a warning.
 </Note>
 
 ## Build Process

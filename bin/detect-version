@@ -228,7 +228,7 @@ detect_node_version() {
 
   # Default version if nothing specified
   if [ -z "$version" ]; then
-    echo "22.16.0"
+    echo "26"
     return 0
   fi
 
@@ -271,7 +271,7 @@ detect_bun_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.3.4"
+  echo "1.5.0"
   return 0
 }
 
@@ -304,7 +304,7 @@ detect_ruby_version() {
 
   # Default version if nothing specified
   if [ -z "$version" ]; then
-    echo "3.4.4"
+    echo "3.4.13"
     return 0
   fi
 
@@ -398,7 +398,7 @@ detect_python_version() {
 
   # Default version if nothing specified
   # Use 3.12 for better package compatibility (many packages don't support 3.13 yet)
-  echo "3.12.8"
+  echo "3.15"
   return 0
 }
 
@@ -432,7 +432,7 @@ detect_go_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.25.0"
+  echo "1.27"
   return 0
 }
 
@@ -469,7 +469,7 @@ detect_php_version() {
   fi
 
   # Default version if nothing specified
-  echo "8.3"
+  echo "8.5"
   return 0
 }
 
@@ -517,7 +517,7 @@ detect_java_version() {
   fi
 
   # Default version if nothing specified
-  echo "21"
+  echo "25"
   return 0
 }
 
@@ -574,7 +574,7 @@ detect_dotnet_version() {
   fi
 
   # Default version if nothing specified
-  echo "8.0"
+  echo "10.0"
   return 0
 }
 
@@ -606,8 +606,7 @@ detect_rust_version() {
     fi
   fi
 
-  # Default to 1.92.0 (stable tag doesn't exist on Docker Hub)
-  echo "1.92.0"
+  echo "1.100.1"
   return 0
 }
 
@@ -641,7 +640,7 @@ detect_elixir_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.18.4"
+  echo "1.20.5"
   return 0
 }
 
@@ -722,7 +721,7 @@ detect_scala_version() {
   fi
 
   # Default to Scala 3 (latest stable)
-  echo "3.5.2"
+  echo "3.9.0"
   return 0
 }
 
@@ -749,7 +748,7 @@ detect_sbt_version() {
   fi
 
   # Default to latest sbt 1.x
-  echo "1.10.6"
+  echo "1.13.2"
   return 0
 }
 
@@ -791,7 +790,7 @@ detect_deno_version() {
   fi
 
   # Default version
-  echo "2.6.1"
+  echo "2.9.10"
   return 0
 }
 

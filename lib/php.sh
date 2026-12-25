@@ -14,7 +14,7 @@ php_get_images() {
     # FrankenPHP: modern PHP app server (Go + Caddy based)
     local php_major_minor=$(echo "$version" | sed 's/^\([0-9]*\.[0-9]*\).*/\1/')
     case "$php_major_minor" in
-      8.[2-9]|8.[1-9][0-9]|9.*)
+      8.[3-9]|8.[1-9][0-9]|9.*)
         if echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
           BUILD_IMAGE="dunglas/frankenphp:builder-php${version}"
           RUNTIME_IMAGE="dunglas/frankenphp:php${version}"
@@ -24,10 +24,9 @@ php_get_images() {
         fi
         ;;
       *)
-        # FrankenPHP minimum is 8.2, fallback for 8.1 and older
-        warning "PHP ${php_major_minor} not supported by FrankenPHP, using PHP 8.2"
-        BUILD_IMAGE="dunglas/frankenphp:builder-php8.2"
-        RUNTIME_IMAGE="dunglas/frankenphp:php8.2"
+        warning "PHP ${php_major_minor} is not supported, using PHP 8.3"
+        BUILD_IMAGE="dunglas/frankenphp:builder-php8.3"
+        RUNTIME_IMAGE="dunglas/frankenphp:php8.3"
         ;;
     esac
   fi

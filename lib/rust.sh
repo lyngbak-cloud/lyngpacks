@@ -12,7 +12,7 @@ rust_get_images() {
     RUNTIME_IMAGE="dhi.io/rust:${version}"
   else
     BUILD_IMAGE="rust:${version}"
-    RUNTIME_IMAGE="debian:bookworm-slim"
+    RUNTIME_IMAGE="debian:trixie-slim"
   fi
 }
 
