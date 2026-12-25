@@ -37,6 +37,7 @@ These variables configure build caching for faster subsequent builds.
 | `CACHE_FROM` | No | - | Additional read-only cache sources (comma-separated registry refs, skipped when `NO_CACHE=true`) |
 | `REGISTRY_MIRROR` | No | - | Docker registry mirror URL (e.g., `https://registry.example.io/mirror`) |
 | `BUILD_CACHE_DIR` | No | - | Shared cache directory for package managers (mount RWX volume here) |
+| `USE_CACHE_MOUNTS` | No | `false` | Set to `true` to keep package manager caches in BuildKit cache mounts. Use it when the BuildKit state persists between builds |
 
 ## Docker Hardened Images
 

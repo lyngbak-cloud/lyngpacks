@@ -277,7 +277,7 @@ fi
 # Enable BuildKit cache mounts only when BUILD_CACHE_DIR is set (persistent storage)
 # Without persistent storage, cache mounts are ephemeral and useless
 # They can also interfere with registry layer caching
-if [ -n "$BUILD_CACHE_DIR" ]; then
+if [ -n "$BUILD_CACHE_DIR" ] || [ "${USE_CACHE_MOUNTS:-}" = "true" ]; then
   export USE_CACHE_MOUNTS="true"
 else
   export USE_CACHE_MOUNTS="false"
