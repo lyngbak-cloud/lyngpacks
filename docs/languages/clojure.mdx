@@ -5,10 +5,7 @@ description: "Build and deploy Clojure applications with Lyngpacks using Leining
 
 ## Detection
 
-Lyngpacks detects a Clojure application when either of the following files is present in the project root:
-
-- `project.clj` (Leiningen)
-- `deps.edn` (Clojure CLI/tools.deps)
+Lyngpacks detects a Clojure application when `project.clj` (Leiningen) is present in the project root. Projects with only `deps.edn` (Clojure CLI/tools.deps) are not detected, matching the Heroku Clojure buildpack.
 
 ## Version Detection
 
@@ -54,11 +51,11 @@ WORKDIR /build
 ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
 ENV LEIN_ROOT=1
 
-# Layer caching: copy project.clj first
-COPY project.clj ./
+# Layer caching: copy project.clj (and profiles.clj, if present) first
+COPY project.clj profiles.cl[j] ./
 
-# Download dependencies (cached if project.clj unchanged)
-RUN lein deps
+# Download dependencies, including the :uberjar profile (cached if project.clj unchanged)
+RUN lein with-profile +uberjar deps
 
 # Copy source code
 COPY . .
@@ -85,12 +82,23 @@ Lyngpacks detects custom uberjar names from `project.clj`:
 
 If `:uberjar-name` is specified, Lyngpacks uses it when configuring the run command.
 
+### Build Task
+
+| Variable | Description |
+|----------|-------------|
+| `LEIN_BUILD_TASK` | Leiningen task to run instead of `uberjar`, for example `with-profile production uberjar` |
+| `LEIN_INCLUDE_IN_SLUG` | Set to `true` to keep Leiningen, the Maven repository and the sources in the image |
+| `BUILD_COMMAND` | Full command to run instead of `lein <task>` |
+
+When a `Procfile` process or `RUN_COMMAND` runs `lein` (for example `lein with-profile production trampoline run`), Lyngpacks keeps Leiningen, the Maven repository and the sources in the image, as Heroku does. Without `:uberjar-name` the build task is then `with-profile production compile :all`.
+
 ## Run Command
 
-The default run command for Clojure applications:
+The default run command runs the uberjar from the Leiningen target path (`target`, or `:target-path` with `%s` set to `uberjar`):
 
 ```bash
-java -jar target/uberjar/*-standalone.jar
+java -jar target/<uberjar-name>
+java -jar target/<name>-<version>-standalone.jar
 ```
 
 Override with `RUN_COMMAND` or a `Procfile`:
@@ -107,6 +115,8 @@ The following environment variables are set for production:
 |----------|-------|
 | `JAVA_OPTS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0 -Dclojure.main.report=stderr` |
 | `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8` |
+| `LEIN_NO_DEV` | `yes` |
+| `RING_ENV` | `production` |
 
 ## Caching
 
@@ -117,6 +127,7 @@ Dependencies are cached by copying `project.clj` before the full source:
 | Cached Files | Purpose |
 |-------------|---------|
 | `project.clj` | Leiningen project definition with dependencies |
+| `profiles.clj` | Project profiles, when present |
 
 | Scenario | Dependency Install |
 |----------|-------------------|
@@ -152,6 +163,7 @@ Clojure uses a hybrid approach: the official Clojure build image (which includes
 - Only the runtime stage uses DHI distroless Eclipse Temurin JRE.
 - Java version is read from `system.properties` (default: 21).
 - Runtime images are distroless (no shell).
+- Processes that run `lein` need the non-DHI runtime.
 
 ### Example with DHI
 
