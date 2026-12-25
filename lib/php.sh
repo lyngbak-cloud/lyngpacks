@@ -75,6 +75,75 @@ php_detect_webroot() {
   echo "."
 }
 
+php_composer_vendor_dir() {
+  jq -r '.config["vendor-dir"] // "vendor"' "$1/composer.json" 2>/dev/null || echo vendor
+}
+
+php_has_path_repositories() {
+  [ "$(jq '[.repositories // [] | .[] | objects | select(.type == "path")] | length' "$1/composer.json" 2>/dev/null)" -gt 0 ] 2>/dev/null
+}
+
+php_secondary_nodejs() {
+  local build_dir="$1"
+  local bp_lang
+  [ -f "$build_dir/package.json" ] || return 1
+  for bp_lang in "${ADDITIONAL_LANGS[@]}"; do
+    case "$bp_lang" in nodejs|node) return 0 ;; esac
+  done
+  return 1
+}
+
+php_generate_composer_install() {
+  local dockerfile="$1"
+  local build_dir="$2"
+  local build_command="$3"
+  local composer_image="composer:2"
+  local cache_mount=""
+  local cache_env="COMPOSER_CACHE_DIR=/tmp/composer-cache "
+
+  if [ -n "$REGISTRY_MIRROR" ] && declare -F rewrite_image >/dev/null; then
+    composer_image=$(rewrite_image "$composer_image")
+  fi
+  if [ "$USE_CACHE_MOUNTS" = "true" ]; then
+    cache_mount="--mount=type=cache,id=$(get_cache_id composer),target=/tmp/composer-cache,sharing=shared \\
+    "
+  fi
+
+  cat >> "$dockerfile" <<EOF
+
+COPY --from=${composer_image} /usr/bin/composer /usr/local/bin/composer
+EOF
+
+  if ! php_has_path_repositories "$build_dir"; then
+    cat >> "$dockerfile" <<EOF
+
+COPY composer.json composer.lock* ./
+RUN ${cache_mount}${cache_env}composer install --no-dev --prefer-dist --no-autoloader --no-scripts --no-interaction
+EOF
+  fi
+
+  if php_secondary_nodejs "$build_dir"; then
+    echo "" >> "$dockerfile"
+    buildpack_generate_deps "$dockerfile" "nodejs" "$build_dir"
+  fi
+
+  local steps="${cache_env}composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction"
+  if [ "$(jq -r 'has("scripts") and (.scripts | has("compile"))' "$build_dir/composer.json" 2>/dev/null)" = "true" ]; then
+    steps="${steps} \\
+    && composer run-script --no-dev --no-interaction compile"
+  fi
+  if [ -n "$build_command" ]; then
+    steps="${steps} \\
+    && ${build_command}"
+  fi
+
+  cat >> "$dockerfile" <<EOF
+
+COPY . .
+RUN ${cache_mount}${steps}
+EOF
+}
+
 # Generate builder stage for PHP
 # Args: dockerfile_path, build_dir, build_command
 php_generate_builder() {
@@ -139,14 +208,14 @@ EOF
     return
   fi
 
-  # Copy composer files first for layer caching
-  cat >> "$dockerfile" <<'EOF'
+  if [ "$is_dhi_image" = "true" ]; then
+    # Copy composer files first for layer caching
+    cat >> "$dockerfile" <<'EOF'
 
 # Copy composer files for layer caching (dependencies cached if unchanged)
 COPY composer.json composer.lock* ./
 EOF
 
-  if [ "$is_dhi_image" = "true" ]; then
     # DHI images: install composer locally
     if [ "$USE_CACHE_MOUNTS" = "true" ]; then
       cat >> "$dockerfile" <<EOF
@@ -193,45 +262,7 @@ RUN php composer.phar run-script post-install-cmd --no-interaction 2>/dev/null |
 EOF
     fi
   else
-    # Non-DHI (FrankenPHP): use curl to install composer
-    if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Install composer and dependencies (cached if composer.json/lock unchanged)
-RUN --mount=type=cache,id=${composer_id},target=/root/.composer,sharing=shared \\
-    curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer \\
-    && composer install --no-dev --optimize-autoloader --no-scripts
-
-# Copy rest of source code
-COPY . .
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-
-# Install composer and dependencies
-RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer \
-    && composer install --no-dev --optimize-autoloader --no-scripts
-
-# Copy rest of source code
-COPY . .
-EOF
-    fi
-
-    # Run post-install scripts and build command
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Run composer scripts and build command
-RUN composer run-script post-install-cmd --no-interaction 2>/dev/null || true \\
-    && ${build_command}
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-
-# Run composer scripts
-RUN composer run-script post-install-cmd --no-interaction 2>/dev/null || true
-EOF
-    fi
+    php_generate_composer_install "$dockerfile" "$build_dir" "$build_command"
   fi
 }
 
@@ -260,9 +291,20 @@ DOCKERFILE_FOOTER
 
 WORKDIR /app
 
+DOCKERFILE_FOOTER
+
+  if [ -f "$build_dir/composer.json" ]; then
+    local vendor_dir=$(php_composer_vendor_dir "$build_dir")
+    cat >> "$dockerfile" <<DOCKERFILE_FOOTER
+COPY --from=builder --chown=1000:1000 /build/${vendor_dir} /app/${vendor_dir}
+COPY --from=builder --chown=1000:1000 --exclude=${vendor_dir} /build /app
+DOCKERFILE_FOOTER
+  else
+    cat >> "$dockerfile" <<DOCKERFILE_FOOTER
 # Copy application from builder (source files already removed)
 COPY --from=builder --chown=1000:1000 /build /app
 DOCKERFILE_FOOTER
+  fi
 }
 
 # Generate runtime stage environment for PHP
