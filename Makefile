@@ -1,4 +1,4 @@
-.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-go-builder test-nodejs test-python test-go test-rust test-dotnet clean install test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala
+.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-go-builder test-nodejs test-python test-go test-rust test-dotnet clean install test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder
 
 # Variables
 REGISTRY ?= lyngbak
@@ -83,6 +83,9 @@ test-bun-deno-builder:
 test-rust-builder:
 	./test/test-rust-builder.sh
 
+test-ruby-builder:
+	./test/test-ruby-builder.sh
+
 test-php:
 	@echo "Running PHP build tests..."
 	./test/test-php.sh
@@ -152,7 +155,7 @@ test-dotnet:
 		-e OUTPUT_IMAGE=test-dotnet:latest \
 		$(FULL_IMAGE)
 
-test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks test-go-builder test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala
+test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks test-go-builder test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder
 	@echo "All tests passed ✓"
 
 clean:
