@@ -118,6 +118,10 @@ KNOWN_BUILDER_VARS=(
   "CACHE_IMAGE" "CACHE_REGISTRY_INSECURE" "MIX_ENV" "BUNDLE_WITHOUT" "PROJECT_PATH" "DOCKERFILE_PATH" "COMPOSE_FILE"
   "RESULT_FILE" "CUSTOM_DATA" "BUILD_META" "USE_DHI" "DEBUG" "CACHE_KEY" "NO_CACHE" "CACHE_MODE" "CACHE_FROM" "BUILDPACKS" "PUSH_IMAGE" "TAG_LATEST"
   "REGISTRY_MIRROR" "BUILDKIT_HOST" "BUILDKIT_IMAGE" "BUILDPACK_DIR" "LYNGPACKS_VERSION" "MIGETPACKS_VERSION"
+  "USE_CACHE_MOUNTS" "BUILD_CACHE_DIR" "BUILDKIT_MAX_USED_SPACE" "DHI_MIRROR" "BUILDX_NO_DEFAULT_ATTESTATIONS" "POST_BUILD_RESULT_LOG" "REGION"
+  "NODE_VERSION" "PYTHON_VERSION" "GO_VERSION" "RUBY_VERSION" "RUSTUP_TOOLCHAIN" "DENO_VERSION" "BUN_VERSION"
+  "PHP_VERSION" "JAVA_VERSION" "DOTNET_VERSION" "ELIXIR_VERSION" "SCALA_VERSION" "KOTLIN_VERSION"
+  "KUBERNETES_.*" "[A-Z0-9_]+_SERVICE_HOST" "[A-Z0-9_]+_SERVICE_PORT(_[A-Z0-9_]+)?" "[A-Z0-9_]+_PORT_[0-9]+_(TCP|UDP|SCTP)(_[A-Z]+)?"
   # Go vars
   "GO_INSTALL_PACKAGE_SPEC" "GO_LINKER_SYMBOL" "GO_LINKER_VALUE" "GO_INSTALL_TOOLS_IN_IMAGE"
   "GO_SETUP_GOPATH_IN_IMAGE" "GO_BUILD_FLAGS"
@@ -146,6 +150,7 @@ inject_custom_env_vars() {
   local dockerfile="$1"
   local has_custom_vars=false
   local custom_vars=""
+  local service_link_re='^(tcp|udp|sctp)://(\[[0-9a-fA-F:]+\]|[0-9.]+):[0-9]+$'
 
   while IFS='=' read -r name value; do
     # Skip empty names
@@ -159,6 +164,10 @@ inject_custom_env_vars() {
         break
       fi
     done
+
+    if [ "$is_known" = false ] && [[ "$name" =~ _PORT$ ]] && [[ "$value" =~ $service_link_re ]]; then
+      is_known=true
+    fi
 
     # If not known, add it
     if [ "$is_known" = false ]; then
@@ -829,7 +838,7 @@ if [ -f "$EFFECTIVE_SOURCE_DIR/app.json" ]; then
       APP_JSON_ENV=$(echo "$APP_JSON_ENV" | jq -c --arg k "$env_name" --arg v "$env_value" '.[$k] = $v')
     fi
 
-    if [ -n "$env_value" ]; then
+    if [ -n "$env_value" ] && [ "$env_generator" != "secret" ]; then
       export "$env_name=$env_value"
     fi
   done
@@ -1712,26 +1721,6 @@ echo "FROM ${BUILD_IMAGE} AS builder" >> "$RUNTIME_DOCKERFILE"
 echo "" >> "$RUNTIME_DOCKERFILE"
 echo "WORKDIR /build" >> "$RUNTIME_DOCKERFILE"
 
-# Declare ARGs for build-time variables (so --build-arg values are available)
-if [ -n "$BUILD_VARS" ] && [ "$BUILD_VARS" != "{}" ]; then
-  echo "" >> "$RUNTIME_DOCKERFILE"
-  echo "# Build-time variables" >> "$RUNTIME_DOCKERFILE"
-  echo "$BUILD_VARS" | jq -r 'keys[]' | while read -r key; do
-    arg_name="${key#BUILD_VAR_}"
-    # Skip non-identifier keys: `ARG discovery.seed_hosts` is an invalid
-    # Dockerfile instruction and fails the build. Such runtime-only vars reach
-    # the container via the env Secret, not as build args.
-    # See docs/configuration/environment-variables.mdx.
-    if ! is_valid_build_arg_name "$arg_name"; then
-      warning "Skipping ARG '${arg_name}': not a valid Docker ARG name (runtime-only var)"
-      continue
-    fi
-    echo "ARG ${arg_name}" >> "$RUNTIME_DOCKERFILE"
-  done
-fi
-
-# Inject custom environment variables (any env var not in KNOWN_BUILDER_VARS)
-inject_custom_env_vars "$RUNTIME_DOCKERFILE"
 
 # Copy additional runtimes into primary builder (shared environment)
 # All runtimes are available in the same build environment
@@ -1759,6 +1748,27 @@ if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ]; then
 
   echo "" >> "$RUNTIME_DOCKERFILE"
 fi
+
+# Declare ARGs for build-time variables (so --build-arg values are available)
+if [ -n "$BUILD_VARS" ] && [ "$BUILD_VARS" != "{}" ]; then
+  echo "" >> "$RUNTIME_DOCKERFILE"
+  echo "# Build-time variables" >> "$RUNTIME_DOCKERFILE"
+  echo "$BUILD_VARS" | jq -r 'keys[]' | while read -r key; do
+    arg_name="${key#BUILD_VAR_}"
+    # Skip non-identifier keys: `ARG discovery.seed_hosts` is an invalid
+    # Dockerfile instruction and fails the build. Such runtime-only vars reach
+    # the container via the env Secret, not as build args.
+    # See docs/configuration/environment-variables.mdx.
+    if ! is_valid_build_arg_name "$arg_name"; then
+      warning "Skipping ARG '${arg_name}': not a valid Docker ARG name (runtime-only var)"
+      continue
+    fi
+    echo "ARG ${arg_name}" >> "$RUNTIME_DOCKERFILE"
+  done
+fi
+
+# Inject custom environment variables (any env var not in KNOWN_BUILDER_VARS)
+inject_custom_env_vars "$RUNTIME_DOCKERFILE"
 
 # Ruby, Node.js, Python, .NET, Java, Kotlin, Scala, Clojure, Go, PHP, Rust, Elixir, Deno, and Bun use optimized layer caching (copy lockfiles first, install, then copy rest)
 # All other languages copy everything first
@@ -1917,6 +1927,9 @@ RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
 WORKDIR /app
 ${NODE_NPM_COPIES}COPY --from=builder --chown=1000:1000 /build /app
 DOCKERFILE_FOOTER
+    if [[ "$RUNTIME_IMAGE" =~ (^|/)debian:[a-z]+-slim$ ]]; then
+      echo "COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt" >> "$RUNTIME_DOCKERFILE"
+    fi
   fi
 fi
 
