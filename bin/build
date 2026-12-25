@@ -1785,6 +1785,9 @@ case "$LANG_NORMALIZED" in
     bun_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
     ;;
   python)
+    if [ "$SECONDARY_LANG" = "nodejs" ] && [ -f "$EFFECTIVE_SOURCE_DIR/package.json" ]; then
+      buildpack_generate_deps "$RUNTIME_DOCKERFILE" "nodejs" "$EFFECTIVE_SOURCE_DIR"
+    fi
     python_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
     ;;
   ruby)
@@ -1839,7 +1842,9 @@ if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ] && [ "$LANG_NORMALIZED" != "ruby" ]; then
     info "Building: ${bp_lang}"
     # Install dependencies first (e.g. npm install), then run build (e.g. npm run build)
     # Source already copied via COPY . . so lockfiles are available
-    buildpack_generate_deps "$RUNTIME_DOCKERFILE" "$bp_lang" "$EFFECTIVE_SOURCE_DIR"
+    if [ "$LANG_NORMALIZED" != "python" ] || [ "$bp_lang" != "$SECONDARY_LANG" ] || [ ! -f "$EFFECTIVE_SOURCE_DIR/package.json" ]; then
+      buildpack_generate_deps "$RUNTIME_DOCKERFILE" "$bp_lang" "$EFFECTIVE_SOURCE_DIR"
+    fi
     buildpack_generate_build "$RUNTIME_DOCKERFILE" "$bp_lang" "$EFFECTIVE_SOURCE_DIR"
   done
 fi
@@ -1923,9 +1928,11 @@ fi
 # Copy additional runtimes to final image (non-DHI only)
 # DHI distroless images can't have additional runtimes
 if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ] && [ "$IS_DHI_IMAGE" != true ]; then
-  echo "" >> "$RUNTIME_DOCKERFILE"
-  echo "# Additional runtimes from multi-buildpack" >> "$RUNTIME_DOCKERFILE"
-  buildpack_generate_runtime_copies "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "${ADDITIONAL_LANGS[@]}"
+  bp_pairs=()
+  for i in "${!ADDITIONAL_LANGS[@]}"; do
+    bp_pairs+=("${ADDITIONAL_LANGS[$i]}:${ADDITIONAL_VERSIONS[$i]}")
+  done
+  buildpack_insert_runtime_copies "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "${bp_pairs[@]}"
 fi
 
 # Add language-specific runtime setup

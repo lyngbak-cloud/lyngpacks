@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+GREEN='\033[0;32m'
+RED='\033[0;31m'
+NC='\033[0m'
+
+TESTS_RUN=0
+TESTS_PASSED=0
+TESTS_FAILED=0
+
+source "$ROOT_DIR/lib/common.sh"
+source "$ROOT_DIR/lib/buildpacks.sh"
+
+get_cache_id() {
+  echo "app-$1"
+}
+
+assert() {
+  local test_name="$1"
+  local condition="$2"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  echo -n "Testing $test_name... "
+  if eval "$condition"; then
+    echo -e "${GREEN}PASSED${NC}"
+    TESTS_PASSED=$((TESTS_PASSED + 1))
+  else
+    echo -e "${RED}FAILED${NC}"
+    TESTS_FAILED=$((TESTS_FAILED + 1))
+  fi
+}
+
+instructions() {
+  awk '{ if (sub(/\\$/, "")) { buf = buf $0 " " } else { print buf $0; buf = "" } }' "$1"
+}
+
+line_of() {
+  grep -n -- "$2" "$1" | head -1 | cut -d: -f1
+}
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+mkdir -p "$TMP/npm" "$TMP/yarn" "$TMP/pnpm"
+touch "$TMP/npm/package.json" "$TMP/npm/package-lock.json"
+touch "$TMP/yarn/package.json" "$TMP/yarn/yarn.lock"
+touch "$TMP/pnpm/package.json" "$TMP/pnpm/pnpm-lock.yaml"
+
+USE_CACHE_MOUNTS=true buildpack_generate_deps "$TMP/yarn.df" nodejs "$TMP/yarn"
+instructions "$TMP/yarn.df" > "$TMP/yarn.i"
+assert "yarn installed in its own RUN before the lockfile COPY" '[ "$(line_of "$TMP/yarn.i" "^RUN npm install -g yarn$")" -lt "$(line_of "$TMP/yarn.i" "^COPY package.json yarn.lock")" ]'
+assert "yarn cache mount targets the root yarn cache" 'grep -q "target=/usr/local/share/.cache/yarn" "$TMP/yarn.i"'
+assert "yarn install keeps frozen lockfile" 'grep "^RUN --mount" "$TMP/yarn.i" | grep -q "yarn install --frozen-lockfile$"'
+
+USE_CACHE_MOUNTS=true buildpack_generate_deps "$TMP/pnpm.df" nodejs "$TMP/pnpm"
+instructions "$TMP/pnpm.df" > "$TMP/pnpm.i"
+assert "pnpm installed in its own RUN before the lockfile COPY" '[ "$(line_of "$TMP/pnpm.i" "^RUN npm install -g pnpm$")" -lt "$(line_of "$TMP/pnpm.i" "^COPY package.json pnpm-lock.yaml")" ]'
+assert "pnpm cache mount targets the root pnpm store" 'grep -q "target=/root/.local/share/pnpm/store" "$TMP/pnpm.i"'
+
+USE_CACHE_MOUNTS=true buildpack_generate_deps "$TMP/npm.df" nodejs "$TMP/npm"
+instructions "$TMP/npm.df" > "$TMP/npm.i"
+assert "npm has no package manager install" '! grep -q "npm install -g" "$TMP/npm.i"'
+assert "npm cache mount on /root/.npm" 'grep "^RUN --mount" "$TMP/npm.i" | grep -q "target=/root/.npm.* npm ci || npm install$"'
+
+USE_CACHE_MOUNTS=false buildpack_generate_deps "$TMP/yarn-nomount.df" nodejs "$TMP/yarn"
+assert "no cache mounts when disabled" '! grep -q -- "--mount" "$TMP/yarn-nomount.df"'
+
+buildpack_generate_runtime_copies "$TMP/py.df" false python:3.12.4
+assert "python stdlib copied into its own directory" 'grep -q "^COPY --from=builder /usr/local/lib/python3.12 /usr/local/lib/python3.12$" "$TMP/py.df"'
+assert "no flattening python glob" '! grep -q "/usr/local/lib/python\* " "$TMP/py.df"'
+
+cat > "$TMP/runtime.df" <<'EOF'
+FROM node:22 AS builder
+COPY --from=other /build /app
+FROM python:3.12-slim
+RUN apt-get update
+WORKDIR /app
+COPY --from=builder --chown=1000:1000 /build /app
+COPY --from=builder /opt/venv /opt/venv
+EOF
+buildpack_insert_runtime_copies "$TMP/runtime.df" false nodejs:22.16.0
+assert "runtime copies land before the app COPY in the runtime stage" '[ "$(line_of "$TMP/runtime.df" "^COPY --from=builder /usr/local/bin/node")" -lt "$(line_of "$TMP/runtime.df" "^COPY --from=builder --chown=1000:1000 /build /app$")" ] && [ "$(line_of "$TMP/runtime.df" "^COPY --from=builder /usr/local/bin/node")" -gt "$(line_of "$TMP/runtime.df" "^RUN apt-get update$")" ]'
+assert "builder stage untouched" '[ "$(sed -n 2p "$TMP/runtime.df")" = "COPY --from=other /build /app" ]'
+
+buildpack_insert_runtime_copies "$TMP/dhi.df" true nodejs:22
+assert "no runtime copies for DHI" '[ ! -e "$TMP/dhi.df" ]'
+
+echo ""
+echo "Tests run: $TESTS_RUN, passed: $TESTS_PASSED, failed: $TESTS_FAILED"
+[ "$TESTS_FAILED" -eq 0 ]
