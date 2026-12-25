@@ -290,9 +290,14 @@ DOCKERFILE_FOOTER
   cat >> "$dockerfile" <<DOCKERFILE_FOOTER
 
 WORKDIR /app
-
 DOCKERFILE_FOOTER
+}
 
+php_generate_app_copy() {
+  local dockerfile="$1"
+  local build_dir="$2"
+
+  echo "" >> "$dockerfile"
   if [ -f "$build_dir/composer.json" ]; then
     local vendor_dir=$(php_composer_vendor_dir "$build_dir")
     cat >> "$dockerfile" <<DOCKERFILE_FOOTER
@@ -372,4 +377,6 @@ RUN mkdir -p /app/${php_webroot} /data/caddy \\
     && echo 'realpath_cache_size = \${PHP_INI_REALPATH_CACHE_SIZE}' >> \$PHP_INI_DIR/conf.d/zz-lyngpacks.ini \\
     && echo 'realpath_cache_ttl = \${PHP_INI_REALPATH_CACHE_TTL}' >> \$PHP_INI_DIR/conf.d/zz-lyngpacks.ini
 EOF
+
+  php_generate_app_copy "$dockerfile" "$build_dir"
 }
