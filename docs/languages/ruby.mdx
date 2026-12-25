@@ -33,24 +33,28 @@ Lyngpacks generates a multi-stage Dockerfile with bundler layer caching:
 FROM ruby:3.4 AS builder
 WORKDIR /build
 
-# Layer 1: Copy Gemfile for layer caching
-COPY Gemfile Gemfile.lock ./
-
-# Layer 2: Configure and install gems (CACHED when Gemfile unchanged)
+# Layer 1: Install the locked bundler version (CACHED until BUNDLED WITH changes)
 ENV GEM_HOME=/build/vendor/bundle
 ENV BUNDLE_PATH=/build/vendor/bundle
-RUN gem install bundler -v '2.5.0' --no-document && \
-    bundle config set --local path '/build/vendor/bundle' && \
-    bundle config set --local deployment 'true' && \
-    bundle install --jobs 4 --retry 3
+RUN gem install bundler -v '2.5.0' --no-document
 
-# Layer 3: Copy source code
+# Layer 2: Copy Gemfile for layer caching
+COPY Gemfile Gemfile.lock ./
+
+# Layer 3: Configure and install gems (CACHED when Gemfile unchanged)
+RUN bundle config set --local path '/build/vendor/bundle' && \
+    bundle config set --local deployment 'true' && \
+    bundle install --jobs 4 --retry 3 && \
+    rm -rf /build/vendor/bundle/ruby/*/cache
+
+# Layer 4: Copy source code
 COPY . .
 
-# Layer 4: Rails asset precompilation and cleanup
+# Layer 5: Rails asset precompilation and cleanup
 ENV RAILS_ENV=production
 ENV SECRET_KEY_BASE_DUMMY=1
-RUN bundle exec rake assets:precompile && \
+RUN rm -rf .bundle/config bin/bundle && \
+    bundle exec rake assets:precompile && \
     bundle exec rake assets:clean && \
     rm -rf .git test spec vendor/bundle/ruby/*/cache
 
@@ -58,8 +62,11 @@ RUN bundle exec rake assets:precompile && \
 FROM ruby:3.4-slim
 RUN apt-get update && apt-get install -y libpq5 tzdata ca-certificates
 WORKDIR /app
-COPY --from=builder /build /app
+COPY --from=builder /build/vendor/bundle /app/vendor/bundle
+COPY --from=builder --exclude=vendor/bundle /build /app
 ```
+
+The installed gems are copied into the runtime image in their own layer, so a source-only change does not re-copy them.
 
 ### Dependency Detection
 
@@ -82,11 +89,13 @@ The bundler version is automatically detected from `Gemfile.lock` (the `BUNDLED 
 
 If your `Gemfile` references local gems with `path:` options, those directories are automatically copied before `bundle install` to ensure they are available during gem resolution.
 
+If your `Gemfile` reads other project files (`gemspec`, `eval_gemfile`, `require`, `:path =>`, a `path "dir" do` block, or `ruby file:` pointing to anything other than `.ruby-version`), the full source is copied before `bundle install`. Gems are then reinstalled on every source change.
+
 ### Rails Asset Precompilation
 
 If your project has a `Rakefile` and either `app/assets/` or `app/javascript/` directories, Lyngpacks automatically:
 
-1. Sets `RAILS_ENV=production`, `SECRET_KEY_BASE_DUMMY=1`, and a dummy `DATABASE_URL`
+1. Sets `RAILS_ENV=production`, `SECRET_KEY_BASE_DUMMY=1`, a build-only `SECRET_KEY_BASE` derived from `CACHE_KEY`, and a dummy `DATABASE_URL`
 2. Runs `bundle exec rake assets:precompile`
 3. Runs `bundle exec rake assets:clean`
 
@@ -124,6 +133,8 @@ DISABLE_SPRING=1
 PUMA_PERSISTENT_TIMEOUT=95
 ```
 
+`SECRET_KEY_BASE` is taken from your environment when set. Otherwise a random value is generated on the first build and stored on the app's build volume, so later builds reuse it and sessions survive redeploys. Set `SECRET_KEY_BASE` yourself to control it.
+
 ## Caching
 
 ### Docker Layer Caching
@@ -132,11 +143,12 @@ Gems are installed in a separate layer before source code is copied. `bundle ins
 
 ### BuildKit Cache Mounts
 
-When `BUILD_CACHE_DIR` is configured, BuildKit cache mounts are used:
+When `USE_CACHE_MOUNTS=true` (or `BUILD_CACHE_DIR` is configured), BuildKit cache mounts are used, keyed per app by `CACHE_KEY`:
 
 | Cache Path | Contents |
 |-----------|----------|
-| `/cache/bundler` | Bundler gem cache |
+| `/root/.bundle/cache` | Downloaded `.gem` files (`BUNDLE_GLOBAL_GEM_CACHE`) and the compact index |
+| `/build/tmp/cache/assets` | Sprockets cache for `assets:precompile` |
 
 ### Registry Cache
 
