@@ -206,7 +206,7 @@ EOF
   if [ -n "$build_command" ]; then
     step="${build_command}"
   else
-    step="if [ -f manage.py ]; then ${venv}/bin/python manage.py collectstatic --noinput 2>/dev/null || true; fi"
+    step="if [ -f manage.py ] && [ \"\${DISABLE_COLLECTSTATIC:-0}\" = 0 ] && ${venv}/bin/python -c 'import django' 2>/dev/null; then ${venv}/bin/python manage.py collectstatic --noinput; fi"
   fi
   local run_mount=""
   if [ -n "$finish" ]; then

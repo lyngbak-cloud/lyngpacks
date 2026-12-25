@@ -82,6 +82,22 @@ run_step() {
 assert "build command success passes the step" 'run_step true'
 assert "build command failure fails the step" '! run_step false'
 
+project django requirements.txt 'django==5.1\n' manage.py ''
+mkdir -p "$TMP/stub"
+printf '#!/bin/sh\n[ "$1" = "-c" ] && exit "${STUB_DJANGO:-0}"\nexit 1\n' > "$TMP/stub/python"
+chmod +x "$TMP/stub/python"
+collectstatic_step() {
+  local f
+  f=$(generate django false)
+  (cd "$TMP/django" && env "$@" sh -c "$(instructions "$f" | grep "collectstatic" | sed -e "s|^RUN \. /opt/venv/bin/activate && ||" -e "s|/opt/venv/bin/python|$TMP/stub/python|g")")
+}
+assert "collectstatic failure fails the step" '! collectstatic_step STUB_DJANGO=0'
+assert "DISABLE_COLLECTSTATIC skips collectstatic" 'collectstatic_step DISABLE_COLLECTSTATIC=1'
+assert "DISABLE_COLLECTSTATIC=0 still runs collectstatic" '! collectstatic_step DISABLE_COLLECTSTATIC=0'
+assert "collectstatic skipped without django" 'collectstatic_step STUB_DJANGO=1'
+rm "$TMP/django/manage.py"
+assert "collectstatic skipped without manage.py" 'collectstatic_step STUB_DJANGO=0'
+
 project reqe requirements.txt 'flask==3.0.0\n-e .\n' pyproject.toml '[project]\nname="x"\n'
 F=$(generate reqe true)
 assert "pip -e .: source copied before the install" '[ "$(line_of "$F" "^COPY \. \.$")" -lt "$(line_of "$F" "pip install -r requirements.txt")" ] && ! grep -q "^COPY requirements.txt" "$F"'
