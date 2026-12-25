@@ -2000,6 +2000,9 @@ case "$LANG_NORMALIZED" in
   java)
     java_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
     ;;
+  clojure)
+    clojure_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER" "$EFFECTIVE_SOURCE_DIR"
+    ;;
   go|golang)
     # Add Go toolchain to runtime image if requested
     if [ "$GO_INSTALL_TOOLS_IN_IMAGE" = "true" ]; then
