@@ -68,6 +68,7 @@ mkdir -p "$W/.mvn/wrapper"
 touch "$W/pom.xml" "$W/mvnw" "$W/.mvn/wrapper/maven-wrapper.properties" "$W/.mvn/maven.config"
 gen "$W" true
 assert "wrapper downloaded in its own step" 'grep -q "^COPY --chmod=755 mvnw ./$" "$W/Dockerfile.i" && grep -q "^COPY .mvn/wrapper/ .mvn/wrapper/$" "$W/Dockerfile.i" && grep -q "^RUN ./mvnw -v -B$" "$W/Dockerfile.i"'
+assert "MAVEN_CONFIG cleared for the wrapper" 'grep -q "^ENV MAVEN_CONFIG=$" "$W/Dockerfile.i"'
 assert "wrapper step before .mvn and pom" '[ "$(line_of "$W/Dockerfile.i" "./mvnw -v")" -lt "$(line_of "$W/Dockerfile.i" "COPY .mvn/ .mvn/")" ] && [ "$(line_of "$W/Dockerfile.i" "COPY .mvn/ .mvn/")" -lt "$(line_of "$W/Dockerfile.i" "**/pom.xml")" ]'
 assert "wrapper used for go-offline and package" 'grep -qE "^RUN --mount=type=cache,id=app-maven,target=/root/.m2/repository,sharing=shared +./mvnw dependency:go-offline" "$W/Dockerfile.i" && grep -q "./mvnw package -DskipTests -B" "$W/Dockerfile.i"'
 gen "$W" false true

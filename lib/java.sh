@@ -123,6 +123,7 @@ EOF
       info "Using Maven Wrapper (mvnw)"
       cat >> "$dockerfile" <<'EOF'
 
+ENV MAVEN_CONFIG=
 COPY --chmod=755 mvnw ./
 COPY .mvn/wrapper/ .mvn/wrapper/
 RUN ./mvnw -v -B
