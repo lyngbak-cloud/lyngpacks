@@ -83,16 +83,20 @@ php_generate_builder "$TMP/b-path" "$TMP/pathrepo" "" 2>/dev/null
 assert "path repositories install from the full source" '! grep -q "^COPY composer.json" "$TMP/b-path" && [ "$(grep -c "composer install" "$TMP/b-path")" -eq 1 ]'
 
 php_generate_runtime_base "$TMP/r-app" "dunglas/frankenphp:php8.4" "$TMP/app"
+echo "COPY --from=builder /usr/local/bin/node /usr/local/bin/" >> "$TMP/r-app"
+php_generate_runtime "$TMP/r-app" "$TMP/app"
 assert "runtime copies vendor separately from the app" 'grep -q "^COPY --from=builder --chown=1000:1000 /build/vendor /app/vendor$" "$TMP/r-app" && grep -q "^COPY --from=builder --chown=1000:1000 --exclude=vendor /build /app$" "$TMP/r-app"'
 
-php_generate_runtime_base "$TMP/r-vendordir" "dunglas/frankenphp:php8.4" "$TMP/vendordir"
+php_generate_runtime "$TMP/r-vendordir" "$TMP/vendordir"
+assert "app is copied after the runtime copies and ini setup" '[ "$(line "$TMP/r-app" "/usr/local/bin/node")" -lt "$(line "$TMP/r-app" "/build/vendor")" ] && [ "$(line "$TMP/r-app" "zz-lyngpacks.ini")" -lt "$(line "$TMP/r-app" "/build/vendor")" ]'
 assert "runtime honours config.vendor-dir" 'grep -q "/build/lib/vendor /app/lib/vendor" "$TMP/r-vendordir" && grep -q -- "--exclude=lib/vendor" "$TMP/r-vendordir"'
 
 mkdir -p "$TMP/nocomposer"
-php_generate_runtime_base "$TMP/r-nocomposer" "dunglas/frankenphp:php8.4" "$TMP/nocomposer"
+php_generate_runtime "$TMP/r-nocomposer" "$TMP/nocomposer"
 assert "runtime without composer copies the app in one step" '[ "$(grep -c "^COPY --from=builder" "$TMP/r-nocomposer")" -eq 1 ]'
 
 php_generate_runtime_base "$TMP/runtime" "dunglas/frankenphp:php8.4" "$TMP/ext"
+php_generate_runtime "$TMP/runtime" "$TMP/ext"
 assert "runtime installs ext-*" 'grep -q "for ext in intl pdo_pgsql" "$TMP/runtime"'
 assert "runtime installs them before copying the app" '[ "$(grep -n "install-php-extensions" "$TMP/runtime" | cut -d: -f1)" -lt "$(grep -n "COPY --from=builder" "$TMP/runtime" | head -1 | cut -d: -f1)" ]'
 
