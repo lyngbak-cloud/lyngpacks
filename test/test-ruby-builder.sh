@@ -66,7 +66,7 @@ assert "bundler installed before the Gemfile copy" '[ "$(line_of "$TMP/a.i" "^RU
 assert "GEM_HOME set before bundler install" '[ "$(line_of "$TMP/a.i" "^ENV GEM_HOME=")" -lt "$(line_of "$TMP/a.i" "^RUN gem install bundler")" ]'
 assert "bundle install not reinstalling bundler" '! grep "bundle install" "$TMP/a.i" | grep -q "gem install"'
 assert "per-app bundle cache id" 'grep "bundle install" "$TMP/a.i" | grep -q "id=app-bundle,target=/root/.bundle/cache"'
-assert "global gem cache enabled" 'grep -q "BUNDLE_GLOBAL_GEM_CACHE=true bundle install --jobs" "$TMP/a.i"'
+assert "global gem cache not used" '! grep -q "BUNDLE_GLOBAL_GEM_CACHE" "$TMP/a.i"'
 assert "gem cache dropped in the install layer" 'grep "bundle install" "$TMP/a.i" | grep -q "rm -rf /build/vendor/bundle/ruby/\*/cache"'
 assert "sprockets cache mount on precompile" 'grep "assets:precompile" "$TMP/a.i" | grep -q "id=app-assets,target=/build/tmp/cache/assets"'
 assert "bundle config removal folded into precompile" 'grep "assets:precompile" "$TMP/a.i" | grep -q "rm -rf .bundle/config bin/bundle"'

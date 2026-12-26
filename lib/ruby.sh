@@ -187,11 +187,9 @@ EOF
 
   # Cache mount for gem downloads (only when USE_CACHE_MOUNTS is enabled)
   local bundle_mount=""
-  local bundle_global_cache=""
   local assets_mount=""
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
     bundle_mount="--mount=type=cache,id=$(get_cache_id bundle),target=/root/.bundle/cache,sharing=shared "
-    bundle_global_cache="BUNDLE_GLOBAL_GEM_CACHE=true "
     assets_mount="--mount=type=cache,id=$(get_cache_id assets),target=/build/tmp/cache/assets,sharing=shared "
   fi
 
@@ -255,7 +253,7 @@ EOF
   cat >> "$dockerfile" <<EOF
 # Bundle install (layer cached when Gemfile and local gems unchanged)
 RUN ${bundle_mount}bundle config set --local path '/build/vendor/bundle' && \\
-    ${deployment_opt}${bundle_without_opt}${bundle_global_cache}bundle install --jobs 4 --retry 3 && \\
+    ${deployment_opt}${bundle_without_opt}bundle install --jobs 4 --retry 3 && \\
     rm -rf /build/vendor/bundle/ruby/*/cache
 EOF
 
