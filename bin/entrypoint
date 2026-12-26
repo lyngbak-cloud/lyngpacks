@@ -112,7 +112,7 @@ EFFECTIVE_PUSH="${PUSH_IMAGE:-}"
 if [ -z "$EFFECTIVE_PUSH" ]; then
   if [[ "$OUTPUT_IMAGE" == *":local" ]]; then EFFECTIVE_PUSH=false; else EFFECTIVE_PUSH=true; fi
 fi
-if [ "$EFFECTIVE_PUSH" = "false" ] || [ -n "$BUILD_CACHE_DIR" ] || [ "$BUILDKIT_USABLE" != "true" ]; then
+if [ "$EFFECTIVE_PUSH" = "false" ] || [ -n "$BUILD_CACHE_DIR" ] || { [ "$BUILDKIT_USABLE" != "true" ] && [ -z "$BUILDKIT_HOST" ]; }; then
   start_dockerd
 else
   info "Docker daemon: not needed (BuildKit pushes directly)"
@@ -225,7 +225,22 @@ fi
 #
 # Both can be used together: PVC for BuildKit layers, S3 for package managers
 
-if [ -n "$BUILD_CACHE_DIR" ]; then
+BUILDKIT_REMOTE=false
+if [ -n "$BUILDKIT_HOST" ]; then
+  if docker buildx create --name build --driver remote "$BUILDKIT_HOST" --use >/dev/null 2>&1 \
+    && docker buildx inspect build --bootstrap >/dev/null 2>&1; then
+    BUILDKIT_REMOTE=true
+    info "BuildKit mode: remote ($BUILDKIT_HOST)"
+  else
+    info "Remote BuildKit at $BUILDKIT_HOST unreachable, using a local builder"
+    docker buildx rm build >/dev/null 2>&1 || true
+    start_dockerd
+  fi
+fi
+
+if [ "$BUILDKIT_REMOTE" = "true" ]; then
+  :
+elif [ -n "$BUILD_CACHE_DIR" ]; then
   # Per-app buildkit storage to allow concurrent builds
   # CACHE_KEY is passed from ClusterBuildStrategy (e.g., "migetzxy-myapp")
   BUILDKIT_CACHE_DIR="$BUILD_CACHE_DIR/buildkit"
