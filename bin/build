@@ -1726,7 +1726,6 @@ RUNTIME_DOCKERFILE="$BUILD_DIR/Dockerfile.runtime"
 
 # Write Dockerfile header with BuildKit syntax for cache mounts
 cat > "$RUNTIME_DOCKERFILE" <<'DOCKERFILE_HEADER'
-# syntax=docker/dockerfile:1
 # check=skip=SecretsUsedInArgOrEnv
 # Multi-stage build using official images
 DOCKERFILE_HEADER
