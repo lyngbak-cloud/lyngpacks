@@ -80,6 +80,14 @@ if command -v jq >/dev/null 2>&1; then
   assert "keeps valid build arg"  '[[ "$flags" == *"NODE_ENV=production"* ]]' "flags=$flags"
   assert "drops dotted build arg" '[[ "$flags" != *"discovery.seed_hosts"* ]]' "flags=$flags"
 
+  FILTER_SRC=$(sed -n '/^filter_buildx_output()/,/^}/p' "$ROOT_DIR/bin/build")
+  eval "$FILTER_SRC"
+  BUILD_VARS='{"BUILD_VAR_DEPLOY_KEY":"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE\nQyNTUxOQAAACBmYWtlZmFrZWZha2VmYWtl\n-----END OPENSSH PRIVATE KEY-----\n","BUILD_VAR_NODE_ENV":"production"}'
+  build_arg_flags_from_build_vars
+  masked=$(printf '%s\n' '#11 [deps 4/4] RUN if [ -z "-----BEGIN OPENSSH PRIVATE KEY-----' 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE' 'QyNTUxOQAAACBmYWtlZmFrZWZha2VmYWtl' '-----END OPENSSH PRIVATE KEY-----" ]; then exit 1; fi' 'NODE_ENV=production' | filter_buildx_output)
+  assert "masks every line of a multi-line secret" '[[ "$masked" != *"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE"* && "$masked" != *"QyNTUxOQAAACBmYWtlZmFrZWZha2VmYWtl"* && "$masked" != *"BEGIN OPENSSH"* ]]' "masked=$masked"
+  assert "leaves non-secret values readable" '[[ "$masked" == *"NODE_ENV=production"* ]]' "masked=$masked"
+
   map_args=$(printf '%s' '{"A":"1","FROMENV":null,"N":2}' | compose_build_arg_entries | tr '\0' '|')
   list_args=$(printf '%s' '["LISTED=one","FROMENV","EQ=a=b","EMPTY="]' | compose_build_arg_entries | tr '\0' '|')
   assert "compose map args"                   '[ "$map_args" = "A=1|N=2|" ]' "got=$map_args"

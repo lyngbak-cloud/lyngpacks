@@ -212,6 +212,13 @@ build_arg_flags_from_build_vars() {
       BUILD_ARGS+=(--build-arg "${real_key}=${value}")
       if [[ "$real_key" =~ (^|_)(KEY|KEYS|SECRET|SECRETS|PASSWORD|PASSWD|TOKEN|TOKENS|BEARER|CREDENTIAL|CREDENTIALS|PRIVATE|NONCE|PASSPHRASE|CERT|CERTIFICATE|SIGNATURE)(_|$) ]]; then
         BUILD_VAR_VALUES+=("$value")
+        if [[ "$value" == *$'\n'* ]]; then
+          local secret_line
+          while IFS= read -r secret_line; do
+            secret_line="${secret_line%$'\r'}"
+            [ "${#secret_line}" -ge 8 ] && BUILD_VAR_VALUES+=("$secret_line")
+          done <<< "$value"
+        fi
       fi
     done < <(echo "$BUILD_VARS" | jq -j 'to_entries[] | .key + "=" + .value + "\u0000"')
   fi
