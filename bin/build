@@ -1176,10 +1176,29 @@ fi
 
 header "$LANGUAGE app detected"
 
+warn_unsupported_version() {
+  local lang="$1" name="$2" version="${3#v}" oldest have want
+  case "$version" in [0-9]*) ;; *) return 0 ;; esac
+  oldest=$(jq -r --arg l "$lang" '.[$l].lines // [] | first // empty' "$BUILDPACK_DIR/lib/versions.json" 2>/dev/null)
+  [ -n "$oldest" ] || return 0
+  if [ "$oldest" = "${oldest%%.*}" ]; then
+    have="${version%%.*}"
+    want="$oldest"
+  else
+    have=$(echo "$version" | awk -F. '{ printf "%d", $1 * 1000 + $2 }')
+    want=$(echo "$oldest" | awk -F. '{ printf "%d", $1 * 1000 + $2 }')
+  fi
+  if [ "$have" -lt "$want" ] 2>/dev/null; then
+    warning "$name $version is no longer supported. Update your application to $name $oldest or newer."
+  fi
+}
+
 header "Resolving versions"
 info "$LANGUAGE $VERSION"
+warn_unsupported_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION"
 for i in "${!ADDITIONAL_LANGS[@]}"; do
   info "${ADDITIONAL_LANGS[$i]} ${ADDITIONAL_VERSIONS[$i]}"
+  warn_unsupported_version "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}"
 done
 
 # Detect and display package manager for Node.js builds (primary or secondary)
