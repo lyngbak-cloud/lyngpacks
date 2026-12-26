@@ -3,7 +3,7 @@
 # Variables
 REGISTRY ?= lyngbak
 IMAGE_NAME ?= lyngpacks
-IMAGE_TAG ?= 0.0.322
+IMAGE_TAG ?= 0.0.324
 PLATFORMS ?= linux/amd64,linux/arm64
 FULL_IMAGE = $(REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG)
 
