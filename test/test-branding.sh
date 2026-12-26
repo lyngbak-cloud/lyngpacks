@@ -17,6 +17,7 @@ leftovers=$(git grep -n -i 'migetpacks' -- . ':!docs' ':!test/test-branding.sh' 
   | grep -v -E '^\.github/workflows/release\.yml:[0-9]+:.*miget/migetpacks:' \
   | grep -v -E '^Dockerfile(\.alpine)?:[0-9]+:(ARG MIGETPACKS_VERSION=""|ENV LYNGPACKS_VERSION=\$\{LYNGPACKS_VERSION:-\$MIGETPACKS_VERSION\}|ENV MIGETPACKS_VERSION=\$\{LYNGPACKS_VERSION\})$' \
   | grep -v -E '^bin/build:[0-9]+:.*"\$\{LYNGPACKS_VERSION:-\$\{MIGETPACKS_VERSION:-\}\}"' \
+  | grep -v -E '^bin/build:[0-9]+:.*"LYNGPACKS_VERSION" "MIGETPACKS_VERSION"$' \
   | grep -v -E '^README\.md:[0-9]+:.*formerly Migetpacks' || true)
 
 if [ -n "$leftovers" ]; then

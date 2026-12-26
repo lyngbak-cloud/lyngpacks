@@ -123,6 +123,26 @@ assert "loaded image: the registry is not queried" \
   '! grep -q "^buildx imagetools" "$DOCKER_LOG"' \
   "docker calls: $(tr '\n' ';' < "$DOCKER_LOG")"
 
+ADD_IMAGE_RESULT_SRC=$(sed -n '/^add_image_result()/,/^}/p' "$ROOT_DIR/bin/build")
+info() { :; }
+eval "$ADD_IMAGE_RESULT_SRC"
+
+scenario
+REGISTRY_IMAGE='{"config":{"ExposedPorts":{"8080/tcp":{}}}}'
+BUILT_IMAGES_JSON="[]"
+add_image_result registry.test/app:1 '["5000/tcp"]'
+assert "known ports: written without a registry lookup" \
+  '[ "$(echo "$BUILT_IMAGES_JSON" | jq -c ".[0].ports")" = "[\"5000/tcp\"]" ] && ! grep -q "^buildx imagetools" "$DOCKER_LOG"' \
+  "result: $BUILT_IMAGES_JSON; docker calls: $(tr '\n' ';' < "$DOCKER_LOG" 2>/dev/null)"
+
+scenario
+REGISTRY_IMAGE='{"config":{"ExposedPorts":{"8080/tcp":{}}}}'
+BUILT_IMAGES_JSON="[]"
+add_image_result registry.test/app:1
+assert "no known ports: still read from the registry" \
+  '[ "$(echo "$BUILT_IMAGES_JSON" | jq -c ".[0].ports")" = "[\"8080/tcp\"]" ]' \
+  "result: $BUILT_IMAGES_JSON"
+
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
 [ "$TESTS_FAILED" -eq 0 ]

@@ -180,8 +180,8 @@ detect_scala() {
 
 # Detect Clojure applications
 detect_clojure() {
-  # Leiningen project.clj or Clojure CLI deps.edn
-  if [ -f "$BUILD_DIR/project.clj" ] || [ -f "$BUILD_DIR/deps.edn" ]; then
+  # Leiningen project.clj
+  if [ -f "$BUILD_DIR/project.clj" ]; then
     return 0
   fi
   return 1

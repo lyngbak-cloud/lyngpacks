@@ -15,6 +15,47 @@ kotlin_get_images() {
   fi
 }
 
+kotlin_included_builds() {
+  local build_dir="$1"
+  local d
+  echo "buildSrc"
+  for d in $(grep -hoE "includeBuild[[:space:]]*\(?[[:space:]]*[\"'][^\"']+[\"']" "$build_dir"/settings.gradle "$build_dir"/settings.gradle.kts 2>/dev/null \
+      | sed -E "s/.*[\"']([^\"']+)[\"']$/\1/; s|^\./||; s|/+$||"); do
+    case "$d" in
+      ""|.|/*|..|../*|*/..|*/../*) continue ;;
+    esac
+    echo "$d"
+  done
+}
+
+kotlin_build_files() {
+  local build_dir="$1"
+  local d
+  (
+    cd "$build_dir" || exit 0
+    find . -type d \( -name build -o -name .gradle -o -name .git -o -name node_modules \) -prune -o -type f \
+      \( -name '*.gradle' -o -name '*.gradle.kts' -o -name gradle.properties -o -name '*.lockfile' -o -path './gradle/*.versions.toml' \) -print
+    kotlin_included_builds . | while read -r d; do
+      [ -d "$d" ] && find "./$d" -type d \( -name build -o -name .gradle \) -prune -o -type f -print
+    done
+  ) | sed 's|^\./||' | grep -v '[][*?"\\]' | LC_ALL=C sort -u
+}
+
+kotlin_has_stage_task() {
+  local build_dir="$1"
+  local f
+  while read -r f; do
+    case "$f" in
+      *.gradle|*.gradle.kts|*.kt|*.groovy|*.java) ;;
+      *) continue ;;
+    esac
+    if grep -qsE "(^|[^[:alnum:]_.])task[[:space:]]*\(?[[:space:]]*[\"']?stage[\"']?[[:space:]]*([({,)]|$)|\.(register|create|maybeCreate)[[:space:]]*(<[^>]*>)?[[:space:]]*\([[:space:]]*[\"']stage[\"']|val[[:space:]]+stage[[:space:]]+by[[:space:]]+tasks" "$build_dir/$f"; then
+      return 0
+    fi
+  done < <(kotlin_build_files "$build_dir")
+  return 1
+}
+
 # Generate builder stage for Kotlin (Gradle)
 # Args: dockerfile_path, build_dir, build_command, is_dhi
 kotlin_generate_builder() {
@@ -33,85 +74,62 @@ kotlin_generate_builder() {
     info "Using Gradle Wrapper (gradlew)"
   fi
 
+  local mounts=""
+  local build_cache=""
+  if [ "$USE_CACHE_MOUNTS" = "true" ]; then
+    mounts="--mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
+    --mount=type=cache,id=${gradle_id}-wrapper,target=/root/.gradle/wrapper,sharing=shared \\
+    "
+    build_cache=" --build-cache"
+  fi
+
+  if [ -z "$build_command" ]; then
+    if kotlin_has_stage_task "$build_dir"; then
+      build_command="${gradle_cmd} stage --no-daemon${build_cache}"
+    else
+      build_command="${gradle_cmd} build -x check --no-daemon${build_cache}"
+    fi
+  fi
+
+  local cleanup="rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties"
+  local d
+  while read -r d; do
+    cleanup="$cleanup $d"
+  done < <(kotlin_included_builds "$build_dir")
+
   # Kotlin build environment
   cat >> "$dockerfile" <<'EOF'
 # Kotlin build environment
 ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
 EOF
 
-  # Copy Gradle build files first for layer caching
-  # Include gradle wrapper if present
-  if [ -f "$build_dir/gradlew" ]; then
-    cat >> "$dockerfile" <<'EOF'
+  if [ -f "$build_dir/gradlew" ] && [ -d "$build_dir/gradle/wrapper" ]; then
+    cat >> "$dockerfile" <<EOF
 
-# Copy Gradle wrapper and build files for layer caching
 COPY gradlew ./
-COPY gradle/ gradle/
-COPY build.gradle* settings.gradle* ./
-EOF
-  else
-    cat >> "$dockerfile" <<'EOF'
-
-# Copy Gradle build files for layer caching (dependencies cached if build files unchanged)
-COPY build.gradle* settings.gradle* ./
+COPY gradle/wrapper/ gradle/wrapper/
+RUN ${mounts}./gradlew --version --no-daemon
 EOF
   fi
 
-  if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    # BuildKit cache mount for Gradle
+  local files
+  files=$(kotlin_build_files "$build_dir" | sed -E 's/(.)$/[\1]/; s/^/"/; s/$/",/' | tr '\n' ' ')
+  if [ -n "$files" ]; then
     cat >> "$dockerfile" <<EOF
 
-# Download dependencies using gradle (cached if build files unchanged)
-RUN --mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
-    --mount=type=cache,id=${gradle_id}-wrapper,target=/root/.gradle/wrapper,sharing=shared \\
-    ${gradle_cmd} dependencies --no-daemon || true
-
-# Copy rest of source code
-COPY . .
+COPY --parents [${files}"./"]
+RUN ${mounts}printf '%s\n' 'allprojects { p -> p.tasks.register("lyngpacksResolveDependencies") { t -> def cs = p.configurations; t.doLast { cs.findAll { it.canBeResolved && !it.name.toLowerCase().contains("test") && (it.name.toLowerCase().contains("classpath") || it.name.endsWith("Processor")) }.each { c -> try { c.incoming.artifactView { lenient(true) }.files.files } catch (ignored) {} } } } }' > /tmp/lyngpacks-deps.gradle \\
+    && (${gradle_cmd} lyngpacksResolveDependencies --init-script /tmp/lyngpacks-deps.gradle --no-daemon -q || echo "Gradle dependency prefetch failed, resolving during the build")
 EOF
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-RUN --mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
-    --mount=type=cache,id=${gradle_id}-wrapper,target=/root/.gradle/wrapper,sharing=shared \\
-    ${build_command} \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<EOF
-
-# Build and cleanup source files
-RUN --mount=type=cache,id=${gradle_id},target=/root/.gradle/caches,sharing=shared \\
-    --mount=type=cache,id=${gradle_id}-wrapper,target=/root/.gradle/wrapper,sharing=shared \\
-    ${gradle_cmd} build -x test --no-daemon \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
-EOF
-    fi
-  else
-    # No cache mounts
-    cat >> "$dockerfile" <<EOF
-
-# Download dependencies using gradle
-RUN ${gradle_cmd} dependencies --no-daemon || true
-
-# Copy rest of source code
-COPY . .
-EOF
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-RUN ${build_command} \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<EOF
-
-# Build and cleanup source files
-RUN ${gradle_cmd} build -x test --no-daemon \\
-    && (rm -rf .git .github .gitignore src/ gradle/ gradlew* build.gradle* settings.gradle* gradle.properties 2>/dev/null || true)
-EOF
-    fi
   fi
+
+  cat >> "$dockerfile" <<EOF
+
+COPY . .
+
+RUN ${mounts}${build_command} \\
+    && (${cleanup} 2>/dev/null; find . \\( -name .gradle -o -name .kotlin -o -path '*/build/kotlin' -o -path '*/build/tmp' \\) -prune -exec rm -rf {} + 2>/dev/null; true)
+EOF
 
   # For DHI: copy jar to known location (distroless can't expand globs)
   if [ "$is_dhi" = "true" ]; then

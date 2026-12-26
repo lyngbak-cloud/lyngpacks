@@ -34,17 +34,6 @@ rust_detect_binary_name() {
   fi
 }
 
-# Check if project has workspace
-rust_is_workspace() {
-  local build_dir="$1"
-
-  if [ -f "$build_dir/Cargo.toml" ]; then
-    grep -q '^\[workspace\]' "$build_dir/Cargo.toml"
-  else
-    return 1
-  fi
-}
-
 # Generate builder stage for Rust
 # Args: dockerfile_path, build_dir, build_command
 rust_generate_builder() {
@@ -54,14 +43,12 @@ rust_generate_builder() {
 
   # Get per-app cache IDs for BuildKit PVC cache
   local cargo_id=$(get_cache_id cargo)
+  local cargogit_id=$(get_cache_id cargogit)
   local rustbuild_id=$(get_cache_id rustbuild)
 
   # Detect binary name
   local binary_name=$(rust_detect_binary_name "$build_dir")
   info "Detected Rust binary: $binary_name"
-
-  # Check if workspace project
-  local is_workspace=$(rust_is_workspace "$build_dir" && echo "true" || echo "false")
 
   # Rust build environment
   cat >> "$dockerfile" <<'EOF'
@@ -70,101 +57,53 @@ ENV CARGO_HOME=/usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup
 EOF
 
-  if [ "$is_workspace" = "true" ]; then
-    # Workspace project - copy all Cargo.toml files
-    cat >> "$dockerfile" <<'EOF'
+  local toolchain_files=""
+  local f
+  for f in rust-toolchain rust-toolchain.toml; do
+    [ -f "$build_dir/$f" ] && toolchain_files="$toolchain_files $f"
+  done
+  if [ -n "$toolchain_files" ]; then
+    cat >> "$dockerfile" <<EOF
 
-# Copy Cargo.toml files for layer caching (workspace)
-COPY Cargo.toml Cargo.lock ./
-COPY */Cargo.toml ./
-EOF
-  else
-    # Single crate project
-    cat >> "$dockerfile" <<'EOF'
-
-# Copy Cargo.toml and Cargo.lock for layer caching
-COPY Cargo.toml Cargo.lock* ./
+COPY${toolchain_files} ./
+RUN cargo --version
 EOF
   fi
 
+  local mounts=""
+  local clean_target=" target"
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    # BuildKit cache mounts for Cargo registry and build artifacts
-    cat >> "$dockerfile" <<EOF
-
-# Create dummy src to build dependencies (layer cached if Cargo.toml unchanged)
-RUN mkdir -p src && echo 'fn main() {}' > src/main.rs
-
-# Build dependencies only (cached if Cargo.toml/Cargo.lock unchanged)
-RUN --mount=type=cache,id=${cargo_id},target=/usr/local/cargo/registry,sharing=shared \\
+    mounts="--mount=type=cache,id=${cargo_id},target=/usr/local/cargo/registry,sharing=shared \\
+    --mount=type=cache,id=${cargogit_id},target=/usr/local/cargo/git,sharing=shared \\
     --mount=type=cache,id=${rustbuild_id},target=/build/target,sharing=shared \\
-    cargo build --release && rm -rf src
+    find . -path ./target -prune -o -type f -exec touch {} + \\
+    && "
+    clean_target=""
+  fi
 
-# Copy real source code
-COPY . .
-
-# Touch main.rs to ensure it gets rebuilt (dependencies already cached)
-RUN touch src/main.rs 2>/dev/null || touch src/lib.rs 2>/dev/null || true
-EOF
-
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Build with custom command
-RUN --mount=type=cache,id=${cargo_id},target=/usr/local/cargo/registry,sharing=shared \\
-    --mount=type=cache,id=${rustbuild_id},target=/build/target,sharing=shared \\
-    ${build_command} \\
-    && cp target/release/${binary_name} /build/app 2>/dev/null || cp target/release/* /build/ 2>/dev/null || true \\
-    && for dir in static public assets templates dist build; do \\
-         if [ -d "\$dir" ]; then cp -r "\$dir" /build/; fi; \\
-       done \\
-    && (rm -rf src target Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<EOF
-
-# Build release binary
-RUN --mount=type=cache,id=${cargo_id},target=/usr/local/cargo/registry,sharing=shared \\
-    --mount=type=cache,id=${rustbuild_id},target=/build/target,sharing=shared \\
-    cargo build --release \\
-    && cp target/release/${binary_name} /build/app \\
-    && for dir in static public assets templates dist build; do \\
-         if [ -d "\$dir" ]; then cp -r "\$dir" /build/; fi; \\
-       done \\
-    && (rm -rf src target Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
-EOF
-    fi
+  local build_step
+  local build_comment="# Build release binary"
+  if [ -n "$build_command" ]; then
+    build_comment="# Build with custom command"
+    build_step="${build_command} \\
+    && { cp target/release/${binary_name} /build/app 2>/dev/null || cp target/release/* /build/ 2>/dev/null || true; }"
   else
-    # No cache mounts
-    cat >> "$dockerfile" <<'EOF'
+    build_step="cargo build --release \\
+    && cp target/release/${binary_name} /build/app"
+  fi
+
+  cat >> "$dockerfile" <<EOF
 
 # Copy source code
 COPY . .
-EOF
 
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-# Build with custom command
-RUN ${build_command} \\
-    && cp target/release/${binary_name} /build/app 2>/dev/null || cp target/release/* /build/ 2>/dev/null || true \\
+${build_comment}
+RUN ${mounts}${build_step} \\
     && for dir in static public assets templates dist build; do \\
          if [ -d "\$dir" ]; then cp -r "\$dir" /build/; fi; \\
        done \\
-    && (rm -rf src target Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
+    && (rm -rf src${clean_target} Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
 EOF
-    else
-      cat >> "$dockerfile" <<EOF
-
-# Build release binary
-RUN cargo build --release \\
-    && cp target/release/${binary_name} /build/app \\
-    && for dir in static public assets templates dist build; do \\
-         if [ -d "\$dir" ]; then cp -r "\$dir" /build/; fi; \\
-       done \\
-    && (rm -rf src target Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
-EOF
-    fi
-  fi
 }
 
 # Generate runtime stage base for Rust

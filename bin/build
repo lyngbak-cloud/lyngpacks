@@ -117,7 +117,11 @@ KNOWN_BUILDER_VARS=(
   "SOURCE_DIR" "OUTPUT_IMAGE" "LANGUAGE" "BUILD_COMMAND" "RUN_COMMAND" "PORT" "ARCH"
   "CACHE_IMAGE" "CACHE_REGISTRY_INSECURE" "MIX_ENV" "BUNDLE_WITHOUT" "PROJECT_PATH" "DOCKERFILE_PATH" "COMPOSE_FILE"
   "RESULT_FILE" "CUSTOM_DATA" "BUILD_META" "USE_DHI" "DEBUG" "CACHE_KEY" "NO_CACHE" "CACHE_MODE" "CACHE_FROM" "BUILDPACKS" "PUSH_IMAGE" "TAG_LATEST"
-  "REGISTRY_MIRROR" "BUILDKIT_HOST" "BUILDKIT_IMAGE" "BUILDPACK_DIR"
+  "REGISTRY_MIRROR" "BUILDKIT_HOST" "BUILDKIT_IMAGE" "BUILDPACK_DIR" "LYNGPACKS_VERSION" "MIGETPACKS_VERSION"
+  "USE_CACHE_MOUNTS" "BUILD_CACHE_DIR" "BUILDKIT_MAX_USED_SPACE" "DHI_MIRROR" "BUILDX_NO_DEFAULT_ATTESTATIONS" "POST_BUILD_RESULT_LOG" "REGION"
+  "NODE_VERSION" "PYTHON_VERSION" "GO_VERSION" "RUBY_VERSION" "RUSTUP_TOOLCHAIN" "DENO_VERSION" "BUN_VERSION"
+  "PHP_VERSION" "JAVA_VERSION" "DOTNET_VERSION" "ELIXIR_VERSION" "SCALA_VERSION" "KOTLIN_VERSION"
+  "KUBERNETES_.*" "[A-Z0-9_]+_SERVICE_HOST" "[A-Z0-9_]+_SERVICE_PORT(_[A-Z0-9_]+)?" "[A-Z0-9_]+_PORT_[0-9]+_(TCP|UDP|SCTP)(_[A-Z]+)?"
   # Go vars
   "GO_INSTALL_PACKAGE_SPEC" "GO_LINKER_SYMBOL" "GO_LINKER_VALUE" "GO_INSTALL_TOOLS_IN_IMAGE"
   "GO_SETUP_GOPATH_IN_IMAGE" "GO_BUILD_FLAGS"
@@ -146,6 +150,7 @@ inject_custom_env_vars() {
   local dockerfile="$1"
   local has_custom_vars=false
   local custom_vars=""
+  local service_link_re='^(tcp|udp|sctp)://(\[[0-9a-fA-F:]+\]|[0-9.]+):[0-9]+$'
 
   while IFS='=' read -r name value; do
     # Skip empty names
@@ -159,6 +164,10 @@ inject_custom_env_vars() {
         break
       fi
     done
+
+    if [ "$is_known" = false ] && [[ "$name" =~ _PORT$ ]] && [[ "$value" =~ $service_link_re ]]; then
+      is_known=true
+    fi
 
     # If not known, add it
     if [ "$is_known" = false ]; then
@@ -203,6 +212,13 @@ build_arg_flags_from_build_vars() {
       BUILD_ARGS+=(--build-arg "${real_key}=${value}")
       if [[ "$real_key" =~ (^|_)(KEY|KEYS|SECRET|SECRETS|PASSWORD|PASSWD|TOKEN|TOKENS|BEARER|CREDENTIAL|CREDENTIALS|PRIVATE|NONCE|PASSPHRASE|CERT|CERTIFICATE|SIGNATURE)(_|$) ]]; then
         BUILD_VAR_VALUES+=("$value")
+        if [[ "$value" == *$'\n'* ]]; then
+          local secret_line
+          while IFS= read -r secret_line; do
+            secret_line="${secret_line%$'\r'}"
+            [ "${#secret_line}" -ge 8 ] && BUILD_VAR_VALUES+=("$secret_line")
+          done <<< "$value"
+        fi
       fi
     done < <(echo "$BUILD_VARS" | jq -j 'to_entries[] | .key + "=" + .value + "\u0000"')
   fi
@@ -277,7 +293,7 @@ fi
 # Enable BuildKit cache mounts only when BUILD_CACHE_DIR is set (persistent storage)
 # Without persistent storage, cache mounts are ephemeral and useless
 # They can also interfere with registry layer caching
-if [ -n "$BUILD_CACHE_DIR" ]; then
+if [ -n "$BUILD_CACHE_DIR" ] || [ "${USE_CACHE_MOUNTS:-}" = "true" ]; then
   export USE_CACHE_MOUNTS="true"
 else
   export USE_CACHE_MOUNTS="false"
@@ -568,6 +584,7 @@ detect_ports() {
   fi
 
   if [ -z "$ports_json" ]; then
+    "$BUILDPACK_DIR/bin/start-dockerd" >/dev/null 2>&1 || true
     docker pull "$image" >/dev/null 2>&1 || true
     # Get exposed ports from image config
     ports_json=$(docker inspect "$image" --format='{{json .Config.ExposedPorts}}' 2>/dev/null || echo "")
@@ -588,9 +605,9 @@ detect_ports() {
 # Add image to results array
 add_image_result() {
   local image=$1
-  local ports_json
+  local ports_json=${2:-}
 
-  ports_json=$(detect_ports "$image")
+  [ -n "$ports_json" ] || ports_json=$(detect_ports "$image")
 
   # Validate ports_json is valid JSON array, default to empty array if not
   if ! echo "$ports_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -828,7 +845,7 @@ if [ -f "$EFFECTIVE_SOURCE_DIR/app.json" ]; then
       APP_JSON_ENV=$(echo "$APP_JSON_ENV" | jq -c --arg k "$env_name" --arg v "$env_value" '.[$k] = $v')
     fi
 
-    if [ -n "$env_value" ]; then
+    if [ -n "$env_value" ] && [ "$env_generator" != "secret" ]; then
       export "$env_name=$env_value"
     fi
   done
@@ -918,13 +935,8 @@ if [ "$LANG_NORMALIZED" = "dockerfile" ]; then
     handle_build_failure 1 "No Dockerfile found"
   fi
 
+  RESOLVED_DOCKERFILE="$(cd "$(dirname "$RESOLVED_DOCKERFILE")" && pwd)/$(basename "$RESOLVED_DOCKERFILE")"
   info "Using: $RESOLVED_DOCKERFILE"
-
-  # Copy Dockerfile to build directory if it's outside (use -ef to check if same file)
-  if [ ! "$RESOLVED_DOCKERFILE" -ef "$BUILD_DIR/Dockerfile" ]; then
-    cp "$RESOLVED_DOCKERFILE" "$BUILD_DIR/Dockerfile"
-    RESOLVED_DOCKERFILE="$BUILD_DIR/Dockerfile"
-  fi
 
   header "Building"
 
@@ -949,7 +961,7 @@ if [ "$LANG_NORMALIZED" = "dockerfile" ]; then
   build_meta_label_flags "$BUILD_META_JSON"
   build_meta_arg_flags "$BUILD_META_JSON"
   build_latest_tag_flag "$OUTPUT_IMAGE"
-  if ! buildx_with_retry "$BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" -f Dockerfile -t "$OUTPUT_IMAGE" $LATEST_TAG_FLAG $BUILD_OUTPUT_FLAG "$EFFECTIVE_SOURCE_DIR"; then
+  if ! buildx_with_retry "$BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" -f "$RESOLVED_DOCKERFILE" -t "$OUTPUT_IMAGE" $LATEST_TAG_FLAG $BUILD_OUTPUT_FLAG "$EFFECTIVE_SOURCE_DIR"; then
     build_error=$(tail -20 "$BUILD_OUTPUT")
     rm -f "$BUILD_OUTPUT"
     handle_build_failure 1 "Docker build failed: $build_error"
@@ -1028,6 +1040,12 @@ if [ "$LANG_NORMALIZED" = "compose" ]; then
   # Enable BuildKit
   export DOCKER_BUILDKIT=1
 
+  BUILD_OUTPUT_FLAG="--push"
+  if [ "$PUSH_IMAGE" = "false" ]; then
+    BUILD_OUTPUT_FLAG="--load"
+  fi
+  BUILD_VAR_ARGS=("${BUILD_ARGS[@]}")
+
   # Build each service
   for SERVICE in $SERVICES_WITH_BUILD; do
     header "Building service: $SERVICE"
@@ -1044,13 +1062,27 @@ if [ "$LANG_NORMALIZED" = "compose" ]; then
     SERVICE_DOCKERFILE=$(yq eval ".services.${SERVICE}.build.dockerfile // \"Dockerfile\"" "$RESOLVED_COMPOSE")
 
     # Get build args
-    BUILD_ARGS=()
+    BUILD_ARGS=("${BUILD_VAR_ARGS[@]}")
     ARGS_YAML=$(yq eval ".services.${SERVICE}.build.args // {}" "$RESOLVED_COMPOSE")
     if [ "$ARGS_YAML" != "{}" ] && [ "$ARGS_YAML" != "null" ]; then
       while IFS= read -r -d '' arg_line; do
         [ -z "$arg_line" ] && continue
         BUILD_ARGS+=(--build-arg "$arg_line")
-      done < <(yq eval -o=json ".services.${SERVICE}.build.args" "$RESOLVED_COMPOSE" 2>/dev/null | jq -j 'to_entries[] | .key + "=" + (.value | tostring) + "\u0000"')
+      done < <(yq eval -o=json ".services.${SERVICE}.build.args" "$RESOLVED_COMPOSE" 2>/dev/null | compose_build_arg_entries)
+    fi
+
+    TARGET_FLAGS=()
+    SERVICE_TARGET=$(yq eval ".services.${SERVICE}.build.target // \"\"" "$RESOLVED_COMPOSE" 2>/dev/null)
+    if [ -n "$SERVICE_TARGET" ] && [ "$BUILD_TYPE" != "!!str" ]; then
+      TARGET_FLAGS=(--target "$SERVICE_TARGET")
+    fi
+
+    SERVICE_CACHE_FLAGS="$CACHE_FLAGS"
+    if [ -n "$S3_CACHE_PREFIX" ]; then
+      SERVICE_CACHE_FLAGS="${SERVICE_CACHE_FLAGS//,prefix=${S3_CACHE_PREFIX}/,prefix=${S3_CACHE_PREFIX},name=${SERVICE}}"
+    elif [ -n "$CACHE_IMAGE" ]; then
+      SERVICE_CACHE_FLAGS="${SERVICE_CACHE_FLAGS//type=registry,ref=${CACHE_IMAGE}${INSECURE_FLAG} /type=registry,ref=${CACHE_IMAGE}-${SERVICE}${INSECURE_FLAG} }"
+      SERVICE_CACHE_FLAGS="${SERVICE_CACHE_FLAGS//type=registry,ref=${CACHE_IMAGE},mode=/type=registry,ref=${CACHE_IMAGE}-${SERVICE},mode=}"
     fi
 
     # Generate image name: OUTPUT_IMAGE-{service}
@@ -1068,9 +1100,9 @@ if [ "$LANG_NORMALIZED" = "compose" ]; then
     build_meta_arg_flags "$BUILD_META_JSON"
     build_latest_tag_flag "$SERVICE_IMAGE"
     SERVICE_BUILD_OUTPUT=$(mktemp)
-    if buildx_with_retry "$SERVICE_BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" \
+    if buildx_with_retry "$SERVICE_BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $SERVICE_CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_ARG_FLAGS[@]}" "${TARGET_FLAGS[@]}" \
         -f "$FULL_BUILD_CONTEXT/$SERVICE_DOCKERFILE" \
-        -t "$SERVICE_IMAGE" $LATEST_TAG_FLAG --push \
+        -t "$SERVICE_IMAGE" $LATEST_TAG_FLAG $BUILD_OUTPUT_FLAG \
         "$FULL_BUILD_CONTEXT"; then
 
       add_image_result "$SERVICE_IMAGE"
@@ -1262,7 +1294,7 @@ fi
 
 # Fallback to language defaults from release script
 if [ -z "$WEB_PROCESS" ]; then
-  RELEASE_YAML=$(PROJECT_PATH="" "$BUILDPACK_DIR/bin/release" "$EFFECTIVE_SOURCE_DIR")
+  RELEASE_YAML=$(PROJECT_PATH="" RELEASE_LANGUAGE="$LANG_NORMALIZED" "$BUILDPACK_DIR/bin/release" "$EFFECTIVE_SOURCE_DIR")
   WEB_PROCESS=$(echo "$RELEASE_YAML" | grep "web:" | sed 's/.*web: //')
   PROCESS_SOURCE="(default)"
 fi
@@ -1713,7 +1745,6 @@ RUNTIME_DOCKERFILE="$BUILD_DIR/Dockerfile.runtime"
 
 # Write Dockerfile header with BuildKit syntax for cache mounts
 cat > "$RUNTIME_DOCKERFILE" <<'DOCKERFILE_HEADER'
-# syntax=docker/dockerfile:1
 # check=skip=SecretsUsedInArgOrEnv
 # Multi-stage build using official images
 DOCKERFILE_HEADER
@@ -1723,26 +1754,6 @@ echo "FROM ${BUILD_IMAGE} AS builder" >> "$RUNTIME_DOCKERFILE"
 echo "" >> "$RUNTIME_DOCKERFILE"
 echo "WORKDIR /build" >> "$RUNTIME_DOCKERFILE"
 
-# Declare ARGs for build-time variables (so --build-arg values are available)
-if [ -n "$BUILD_VARS" ] && [ "$BUILD_VARS" != "{}" ]; then
-  echo "" >> "$RUNTIME_DOCKERFILE"
-  echo "# Build-time variables" >> "$RUNTIME_DOCKERFILE"
-  echo "$BUILD_VARS" | jq -r 'keys[]' | while read -r key; do
-    arg_name="${key#BUILD_VAR_}"
-    # Skip non-identifier keys: `ARG discovery.seed_hosts` is an invalid
-    # Dockerfile instruction and fails the build. Such runtime-only vars reach
-    # the container via the env Secret, not as build args.
-    # See docs/configuration/environment-variables.mdx.
-    if ! is_valid_build_arg_name "$arg_name"; then
-      warning "Skipping ARG '${arg_name}': not a valid Docker ARG name (runtime-only var)"
-      continue
-    fi
-    echo "ARG ${arg_name}" >> "$RUNTIME_DOCKERFILE"
-  done
-fi
-
-# Inject custom environment variables (any env var not in KNOWN_BUILDER_VARS)
-inject_custom_env_vars "$RUNTIME_DOCKERFILE"
 
 # Copy additional runtimes into primary builder (shared environment)
 # All runtimes are available in the same build environment
@@ -1771,6 +1782,27 @@ if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ]; then
   echo "" >> "$RUNTIME_DOCKERFILE"
 fi
 
+# Declare ARGs for build-time variables (so --build-arg values are available)
+if [ -n "$BUILD_VARS" ] && [ "$BUILD_VARS" != "{}" ]; then
+  echo "" >> "$RUNTIME_DOCKERFILE"
+  echo "# Build-time variables" >> "$RUNTIME_DOCKERFILE"
+  echo "$BUILD_VARS" | jq -r 'keys[]' | while read -r key; do
+    arg_name="${key#BUILD_VAR_}"
+    # Skip non-identifier keys: `ARG discovery.seed_hosts` is an invalid
+    # Dockerfile instruction and fails the build. Such runtime-only vars reach
+    # the container via the env Secret, not as build args.
+    # See docs/configuration/environment-variables.mdx.
+    if ! is_valid_build_arg_name "$arg_name"; then
+      warning "Skipping ARG '${arg_name}': not a valid Docker ARG name (runtime-only var)"
+      continue
+    fi
+    echo "ARG ${arg_name}" >> "$RUNTIME_DOCKERFILE"
+  done
+fi
+
+# Inject custom environment variables (any env var not in KNOWN_BUILDER_VARS)
+inject_custom_env_vars "$RUNTIME_DOCKERFILE"
+
 # Ruby, Node.js, Python, .NET, Java, Kotlin, Scala, Clojure, Go, PHP, Rust, Elixir, Deno, and Bun use optimized layer caching (copy lockfiles first, install, then copy rest)
 # All other languages copy everything first
 if [ "$LANG_NORMALIZED" != "ruby" ] && [ "$LANG_NORMALIZED" != "node.js" ] && [ "$LANG_NORMALIZED" != "nodejs" ] && [ "$LANG_NORMALIZED" != "node" ] && [ "$LANG_NORMALIZED" != "python" ] && [ "$LANG_NORMALIZED" != ".net" ] && [ "$LANG_NORMALIZED" != "dotnet" ] && [ "$LANG_NORMALIZED" != "csharp" ] && [ "$LANG_NORMALIZED" != "java" ] && [ "$LANG_NORMALIZED" != "kotlin" ] && [ "$LANG_NORMALIZED" != "scala" ] && [ "$LANG_NORMALIZED" != "clojure" ] && [ "$LANG_NORMALIZED" != "go" ] && [ "$LANG_NORMALIZED" != "golang" ] && [ "$LANG_NORMALIZED" != "php" ] && [ "$LANG_NORMALIZED" != "rust" ] && [ "$LANG_NORMALIZED" != "elixir" ] && [ "$LANG_NORMALIZED" != "deno" ] && [ "$LANG_NORMALIZED" != "bun" ]; then
@@ -1796,6 +1828,9 @@ case "$LANG_NORMALIZED" in
     bun_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
     ;;
   python)
+    if [ "$SECONDARY_LANG" = "nodejs" ] && [ -f "$EFFECTIVE_SOURCE_DIR/package.json" ]; then
+      buildpack_generate_deps "$RUNTIME_DOCKERFILE" "nodejs" "$EFFECTIVE_SOURCE_DIR"
+    fi
     python_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
     ;;
   ruby)
@@ -1850,7 +1885,9 @@ if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ] && [ "$LANG_NORMALIZED" != "ruby" ]; then
     info "Building: ${bp_lang}"
     # Install dependencies first (e.g. npm install), then run build (e.g. npm run build)
     # Source already copied via COPY . . so lockfiles are available
-    buildpack_generate_deps "$RUNTIME_DOCKERFILE" "$bp_lang" "$EFFECTIVE_SOURCE_DIR"
+    if [ "$LANG_NORMALIZED" != "php" ] && { [ "$LANG_NORMALIZED" != "python" ] || [ "$bp_lang" != "$SECONDARY_LANG" ] || [ ! -f "$EFFECTIVE_SOURCE_DIR/package.json" ]; }; then
+      buildpack_generate_deps "$RUNTIME_DOCKERFILE" "$bp_lang" "$EFFECTIVE_SOURCE_DIR"
+    fi
     buildpack_generate_build "$RUNTIME_DOCKERFILE" "$bp_lang" "$EFFECTIVE_SOURCE_DIR"
   done
 fi
@@ -1880,12 +1917,22 @@ if [ "$USE_DHI" = "true" ]; then
   esac
 fi
 
+NODE_NPM_COPIES=""
+if [ "$NODEJS_NPM_INSTALLED" = "true" ] && [ "$NEXTJS_STANDALONE" != "true" ]; then
+  NODE_NPM_COPIES=$'COPY --from=builder /opt/npm /opt/npm\nCOPY --from=builder /opt/npm-bin /opt/npm-bin\n'
+  NODEJS_NPM_COPIED="true"
+fi
+
 if [ "$IS_DHI_IMAGE" = true ]; then
   # DHI runtime base - language-specific handlers or generic fallback
   if [ "$NEXTJS_STANDALONE" = "true" ]; then
     nodejs_generate_nextjs_standalone_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "true" "$DHI_USER"
   elif [ "$LANG_NORMALIZED" = "ruby" ]; then
     ruby_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$EFFECTIVE_SOURCE_DIR" "$IS_DHI_IMAGE" "$DHI_USER"
+  elif [ "$LANG_NORMALIZED" = "bun" ]; then
+    bun_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "true" "$DHI_USER"
+  elif [ "$LANG_NORMALIZED" = "python" ]; then
+    python_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$EFFECTIVE_SOURCE_DIR" "$IS_DHI_IMAGE" "$DHI_USER"
   else
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER
 
@@ -1893,7 +1940,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
 FROM ${RUNTIME_IMAGE}
 
 WORKDIR /app
-COPY --from=builder --chown=${DHI_USER}:${DHI_USER} /build /app
+${NODE_NPM_COPIES}COPY --from=builder --chown=${DHI_USER}:${DHI_USER} /build /app
 DOCKERFILE_FOOTER
   fi
 else
@@ -1908,6 +1955,10 @@ else
     php_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$EFFECTIVE_SOURCE_DIR"
   elif [ "$LANG_NORMALIZED" = ".net" ] || [ "$LANG_NORMALIZED" = "dotnet" ] || [ "$LANG_NORMALIZED" = "csharp" ]; then
     dotnet_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE"
+  elif [ "$LANG_NORMALIZED" = "bun" ]; then
+    bun_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "false" ""
+  elif [ "$LANG_NORMALIZED" = "elixir" ]; then
+    elixir_generate_runtime_base "$RUNTIME_DOCKERFILE" "$RUNTIME_IMAGE" "$ELIXIR_USES_RELEASES" "$NODE_NPM_COPIES"
   else
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER
 
@@ -1920,17 +1971,22 @@ RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
     mkdir -p /home/miget && chown 1000:1000 /home/miget
 
 WORKDIR /app
-COPY --from=builder --chown=1000:1000 /build /app
+${NODE_NPM_COPIES}COPY --from=builder --chown=1000:1000 /build /app
 DOCKERFILE_FOOTER
+    if [[ "$RUNTIME_IMAGE" =~ (^|/)debian:[a-z]+-slim$ ]]; then
+      echo "COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt" >> "$RUNTIME_DOCKERFILE"
+    fi
   fi
 fi
 
 # Copy additional runtimes to final image (non-DHI only)
 # DHI distroless images can't have additional runtimes
 if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ] && [ "$IS_DHI_IMAGE" != true ]; then
-  echo "" >> "$RUNTIME_DOCKERFILE"
-  echo "# Additional runtimes from multi-buildpack" >> "$RUNTIME_DOCKERFILE"
-  buildpack_generate_runtime_copies "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "${ADDITIONAL_LANGS[@]}"
+  bp_pairs=()
+  for i in "${!ADDITIONAL_LANGS[@]}"; do
+    bp_pairs+=("${ADDITIONAL_LANGS[$i]}:${ADDITIONAL_VERSIONS[$i]}")
+  done
+  buildpack_insert_runtime_copies "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "${bp_pairs[@]}"
 fi
 
 # Add language-specific runtime setup
@@ -1965,6 +2021,9 @@ case "$LANG_NORMALIZED" in
     ;;
   java)
     java_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
+    ;;
+  clojure)
+    clojure_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER" "$EFFECTIVE_SOURCE_DIR"
     ;;
   go|golang)
     # Add Go toolchain to runtime image if requested
@@ -2298,7 +2357,11 @@ if [ "$BUILD_EXIT" -ne 0 ]; then
 fi
 rm -f "$BUILD_OUTPUT"
 
-add_image_result "$OUTPUT_IMAGE"
+if [ "$IS_DHI_IMAGE" = true ]; then
+  add_image_result "$OUTPUT_IMAGE"
+else
+  add_image_result "$OUTPUT_IMAGE" '["5000/tcp"]'
+fi
 
 # Calculate build time
 BUILD_END=$(date +%s)

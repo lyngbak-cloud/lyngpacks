@@ -92,11 +92,10 @@ go_generate_builder() {
     info "Found bin/go-post-compile hook"
   fi
 
-  # Check for golang-migrate in go.mod
-  local migrate_install=""
-  if [ -f "$build_dir/go.mod" ] && grep -q "github.com/golang-migrate/migrate" "$build_dir/go.mod"; then
-    migrate_install=" && go install -tags 'postgres mysql' github.com/golang-migrate/migrate/v4/cmd/migrate@latest"
-    info "Installing golang-migrate tool"
+  local manifest_first=true
+  if [ -f "$build_dir/vendor/modules.txt" ] || [ -f "$build_dir/go.work" ] || \
+    grep -qE '=>[[:space:]]*(\.\.?(/|[[:space:]]*$)|/)' "$build_dir/go.mod" 2>/dev/null; then
+    manifest_first=false
   fi
 
   # Go build environment
@@ -106,21 +105,26 @@ ENV CGO_ENABLED=0
 ENV GOOS=linux
 EOF
 
-  # Copy go.mod and go.sum first for layer caching
-  cat >> "$dockerfile" <<'EOF'
+  if [ "$manifest_first" = "true" ]; then
+    # Copy go.mod and go.sum first for layer caching
+    cat >> "$dockerfile" <<'EOF'
 
 # Copy go.mod and go.sum for layer caching (dependencies cached if unchanged)
 COPY go.mod go.sum* ./
 EOF
+  fi
 
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
     # BuildKit cache mount for Go modules
-    cat >> "$dockerfile" <<EOF
+    if [ "$manifest_first" = "true" ]; then
+      cat >> "$dockerfile" <<EOF
 
 # Download dependencies (cached if go.mod/go.sum unchanged)
 RUN --mount=type=cache,id=${go_id},target=/go/pkg/mod,sharing=shared \\
-    --mount=type=cache,id=${gobuild_id},target=/root/.cache/go-build,sharing=shared \\
     go mod download
+EOF
+    fi
+    cat >> "$dockerfile" <<'EOF'
 
 # Copy rest of source code
 COPY . .
@@ -130,7 +134,7 @@ EOF
 
 RUN --mount=type=cache,id=${go_id},target=/go/pkg/mod,sharing=shared \\
     --mount=type=cache,id=${gobuild_id},target=/root/.cache/go-build,sharing=shared \\
-    ${pre_compile}${build_command}${migrate_install}${post_compile} \\
+    ${pre_compile}${build_command}${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
     else
@@ -142,7 +146,7 @@ EOF
 # Build static binary and cleanup source files
 RUN --mount=type=cache,id=${go_id},target=/go/pkg/mod,sharing=shared \\
     --mount=type=cache,id=${gobuild_id},target=/root/.cache/go-build,sharing=shared \\
-    ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/${binary_name} .${migrate_install}${post_compile} \\
+    ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/${binary_name} .${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
       else
@@ -153,17 +157,21 @@ EOF
 RUN --mount=type=cache,id=${go_id},target=/go/pkg/mod,sharing=shared \\
     --mount=type=cache,id=${gobuild_id},target=/root/.cache/go-build,sharing=shared \\
     mkdir -p /build/bin \\
-    && ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/bin/ ${packages}${migrate_install}${post_compile} \\
+    && ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/bin/ ${packages}${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
       fi
     fi
   else
     # No cache mounts
-    cat >> "$dockerfile" <<'EOF'
+    if [ "$manifest_first" = "true" ]; then
+      cat >> "$dockerfile" <<'EOF'
 
 # Download dependencies
 RUN go mod download
+EOF
+    fi
+    cat >> "$dockerfile" <<'EOF'
 
 # Copy rest of source code
 COPY . .
@@ -171,7 +179,7 @@ EOF
     if [ -n "$build_command" ]; then
       cat >> "$dockerfile" <<EOF
 
-RUN ${pre_compile}${build_command}${migrate_install}${post_compile} \\
+RUN ${pre_compile}${build_command}${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
     else
@@ -179,7 +187,7 @@ EOF
         cat >> "$dockerfile" <<EOF
 
 # Build static binary and cleanup source files
-RUN ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/${binary_name} .${migrate_install}${post_compile} \\
+RUN ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/${binary_name} .${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
       else
@@ -187,7 +195,7 @@ EOF
 
 # Build multiple binaries and cleanup source files
 RUN mkdir -p /build/bin \\
-    && ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/bin/ ${packages}${migrate_install}${post_compile} \\
+    && ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/bin/ ${packages}${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
       fi

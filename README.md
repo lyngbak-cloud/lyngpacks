@@ -147,7 +147,7 @@ jobs:
 | Java | `pom.xml`, `build.gradle` | `pom.xml`, `.java-version`, `system.properties` |
 | Kotlin | `build.gradle.kts` | `system.properties` |
 | Scala | `build.sbt` | `system.properties` |
-| Clojure | `project.clj`, `deps.edn` | `system.properties` |
+| Clojure | `project.clj` | `system.properties` |
 | .NET | `*.csproj`, `*.fsproj` | `global.json`, `*.csproj` |
 | Elixir | `mix.exs` | `mix.exs`, `.elixir-version` |
 | Dockerfile | `Dockerfile` | - |

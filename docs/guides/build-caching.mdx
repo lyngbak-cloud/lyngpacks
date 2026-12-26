@@ -158,7 +158,7 @@ This optimization is applied for all languages:
 - **Python**: `requirements.txt` / `pyproject.toml` copied first
 - **Ruby**: `Gemfile` + `Gemfile.lock` copied first
 - **Go**: `go.mod` + `go.sum` copied first
-- **Rust**: `Cargo.toml` + `Cargo.lock` copied first
+- **Rust**: not applied; `target/` is kept in a cache mount so only changed crates recompile
 - **Java**: `pom.xml` / `build.gradle` copied first
 - **.NET**: `*.csproj` / `*.sln` copied first
 

@@ -51,11 +51,23 @@ deno_detect_entrypoint() {
 deno_has_imports() {
   local build_dir="$1"
 
-  if [ -f "$build_dir/deno.json" ]; then
-    grep -qE '"imports"' "$build_dir/deno.json"
-  else
-    return 1
+  if [ -f "$build_dir/deno.json" ] && grep -qE '"imports"' "$build_dir/deno.json"; then
+    return 0
   fi
+  if [ -f "$build_dir/deno.jsonc" ] && grep -qE '"imports"' "$build_dir/deno.jsonc"; then
+    return 0
+  fi
+  [ -f "$build_dir/package.json" ] && jq -e '[.dependencies, .devDependencies, .optionalDependencies] | map(select(type == "object") | length) | add > 0' "$build_dir/package.json" >/dev/null 2>&1
+}
+
+deno_install_needs_source() {
+  local build_dir="$1"
+  local f
+
+  for f in deno.json deno.jsonc; do
+    [ -f "$build_dir/$f" ] && grep -qE '"(workspace|importMap|links|patch)"[[:space:]]*:' "$build_dir/$f" && return 0
+  done
+  [ -f "$build_dir/package.json" ] && jq -e '.workspaces != null' "$build_dir/package.json" >/dev/null 2>&1
 }
 
 # Generate builder stage for Deno
@@ -80,22 +92,21 @@ deno_generate_builder() {
 ENV DENO_DIR=/build/.deno-cache
 EOF
 
+  local manifest_first=false
+  if [ "$has_imports" = "true" ] && ! deno_install_needs_source "$build_dir"; then
+    manifest_first=true
+  fi
+
   # Copy dependency files first for layer caching
-  if [ -f "$build_dir/deno.json" ]; then
+  if [ "$manifest_first" = "true" ]; then
     cat >> "$dockerfile" <<'EOF'
 
 # Copy dependency files for layer caching
-COPY deno.json deno.lock* ./
-EOF
-
-    # Install dependencies (cached in image layer if deno.json unchanged)
-    if [ "$has_imports" = "true" ]; then
-      cat >> "$dockerfile" <<'EOF'
+COPY deno.json* package.json* deno.lock* ./
 
 # Install dependencies
 RUN deno install
 EOF
-    fi
   fi
 
   cat >> "$dockerfile" <<'EOF'
@@ -103,6 +114,14 @@ EOF
 # Copy source code
 COPY . .
 EOF
+
+  if [ "$has_imports" = "true" ] && [ "$manifest_first" = "false" ]; then
+    cat >> "$dockerfile" <<'EOF'
+
+# Install dependencies
+RUN deno install
+EOF
+  fi
 
   if [ -n "$build_command" ]; then
     cat >> "$dockerfile" <<EOF

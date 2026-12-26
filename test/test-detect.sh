@@ -189,6 +189,11 @@ setup_fixtures() {
   echo 'scalaVersion := "3.5.2"' > "$TEST_DIR/scala-app/build.sbt"
   echo "3.5.2" > "$TEST_DIR/scala-app/.scala-version"
 
+  # Clojure fixtures
+  mkdir -p "$TEST_DIR/clojure-app" "$TEST_DIR/clojure-deps-app"
+  echo '(defproject hello "0.1.0")' > "$TEST_DIR/clojure-app/project.clj"
+  echo '{:deps {org.clojure/clojure {:mvn/version "1.12.0"}}}' > "$TEST_DIR/clojure-deps-app/deps.edn"
+
   # Deno fixture
   mkdir -p "$TEST_DIR/deno-app"
   echo '{"tasks": {"start": "deno run main.ts"}}' > "$TEST_DIR/deno-app/deno.json"
@@ -254,6 +259,8 @@ run_tests() {
   test_detect "Rust detection" "$TEST_DIR/rust-app" 0 "Rust"
   test_detect "Scala detection" "$TEST_DIR/scala-app" 0 "Scala"
   test_detect "Kotlin detection" "$TEST_DIR/kotlin-app" 0 "Kotlin"
+  test_detect "Clojure detection" "$TEST_DIR/clojure-app" 0 "Clojure"
+  test_detect "deps.edn without project.clj not detected" "$TEST_DIR/clojure-deps-app" 1 ""
   test_detect "Kotlin sources with Maven build" "$TEST_DIR/kotlin-maven-app" 0 "Java (Maven)"
   test_detect "Elixir detection" "$TEST_DIR/elixir-app" 0 "Elixir"
   test_detect "Dockerfile detection" "$TEST_DIR/dockerfile-app" 0 "Dockerfile"

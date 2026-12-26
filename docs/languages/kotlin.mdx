@@ -52,24 +52,30 @@ ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
 
 # Layer caching: copy Gradle build files first
 COPY gradlew ./
-COPY gradle/ gradle/
-COPY build.gradle* settings.gradle* ./
+COPY gradle/wrapper/ gradle/wrapper/
+RUN ./gradlew --version --no-daemon
+
+COPY --parents ["app/build.gradle.kt[s]", "build.gradle.kt[s]", "settings.gradle.kt[s]", "./"]
 
 # Download dependencies (cached if build files unchanged)
-RUN ./gradlew dependencies --no-daemon || true
+RUN ./gradlew lyngpacksResolveDependencies --init-script /tmp/lyngpacks-deps.gradle --no-daemon -q
 
 # Copy source code
 COPY . .
 
 # Build and cleanup
-RUN ./gradlew build -x test --no-daemon \
-    && rm -rf src/ gradle/ gradlew* build.gradle* settings.gradle*
+RUN ./gradlew build -x check --no-daemon \
+    && rm -rf src/ gradle/ gradlew* build.gradle* settings.gradle* buildSrc .gradle build/kotlin build/tmp
 
 # Runtime stage
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=builder --chown=1000:1000 /build /app
 ```
+
+### Gradle Task
+
+Like the Heroku Gradle buildpack, Lyngpacks runs `./gradlew stage` when your build defines a `stage` task. Otherwise it runs `./gradlew build -x check`. Set `BUILD_COMMAND` to run a different command.
 
 ### Gradle Wrapper
 
@@ -106,9 +112,11 @@ Dependencies are cached by copying Gradle build files before the full source:
 
 | Cached Files | Purpose |
 |-------------|---------|
-| `build.gradle.kts` / `build.gradle` | Build configuration |
+| `gradlew` + `gradle/wrapper/` | Gradle Wrapper and distribution |
+| `build.gradle.kts` / `build.gradle` (all projects) | Build configuration |
 | `settings.gradle.kts` / `settings.gradle` | Project settings |
-| `gradlew` + `gradle/` | Gradle Wrapper |
+| `gradle.properties`, `gradle/*.versions.toml`, `*.lockfile` | Properties, version catalogs, dependency locks |
+| `buildSrc/` and `includeBuild` directories | Build logic |
 
 | Scenario | Dependency Install |
 |----------|-------------------|

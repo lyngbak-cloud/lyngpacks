@@ -103,19 +103,19 @@ EOF
     warning "Ignoring npm version request '${npm_request}': not a version range"
     npm_request=""
   fi
-  local npm_setup=""
   NODEJS_NPM_INSTALLED=""
   if [ -n "$npm_request" ] && { [ -f "$build_dir/package-lock.json" ] || { [ ! -f "$build_dir/yarn.lock" ] && [ ! -f "$build_dir/pnpm-lock.yaml" ]; }; }; then
     info "npm version requested: ${npm_request}"
     NODEJS_NPM_INSTALLED="true"
-    npm_setup='npm_dir=$(mktemp -d) && npm pack "npm@__NPM_REQUEST__" --silent --pack-destination "$npm_dir" >/dev/null && mkdir -p /opt/npm /opt/npm-bin && tar -xzf "$npm_dir"/npm-*.tgz -C /opt/npm --strip-components=1 && rm -rf "$npm_dir" && ln -sf /opt/npm/bin/npm-cli.js /opt/npm-bin/npm && ln -sf /opt/npm/bin/npx-cli.js /opt/npm-bin/npx && export PATH="/opt/npm-bin:$PATH" && npm --version && '
-    npm_setup="${npm_setup//__NPM_REQUEST__/$npm_request}"
+    local npm_step='RUN npm_dir=$(mktemp -d) && npm pack "npm@__NPM_REQUEST__" --silent --pack-destination "$npm_dir" >/dev/null && mkdir -p /opt/npm /opt/npm-bin && tar -xzf "$npm_dir"/npm-*.tgz -C /opt/npm --strip-components=1 && rm -rf "$npm_dir" && ln -sf /opt/npm/bin/npm-cli.js /opt/npm-bin/npm && ln -sf /opt/npm/bin/npx-cli.js /opt/npm-bin/npx && /opt/npm-bin/npm --version'
+    npm_step="${npm_step//__NPM_REQUEST__/$npm_request}"
+    printf '%s\nENV PATH="/opt/npm-bin:${PATH}"\n' "$npm_step" >> "$dockerfile"
   fi
 
-  local install="if [ -f package-lock.json ]; then ${npm_setup}npm ci --include=dev; \\
+  local install="if [ -f package-lock.json ]; then npm ci --include=dev; \\
     elif [ -f yarn.lock ]; then (command -v yarn || npm install -g yarn) && (yarn install --frozen-lockfile || yarn install); \\
     elif [ -f pnpm-lock.yaml ]; then (command -v pnpm || npm install -g pnpm) && (pnpm install --frozen-lockfile || pnpm install); \\
-    else ${npm_setup}npm install --include=dev; fi"
+    else npm install --include=dev; fi"
 
   local build="$build_command"
   if [ -z "$build" ]; then
@@ -205,11 +205,10 @@ nodejs_generate_runtime() {
   local dockerfile="$1"
 
   if [ "$NODEJS_NPM_INSTALLED" = "true" ]; then
-    cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /opt/npm /opt/npm
-COPY --from=builder /opt/npm-bin /opt/npm-bin
-ENV PATH="/opt/npm-bin:${PATH}"
-EOF
+    if [ "$NODEJS_NPM_COPIED" != "true" ]; then
+      printf '%s\n' "COPY --from=builder /opt/npm /opt/npm" "COPY --from=builder /opt/npm-bin /opt/npm-bin" >> "$dockerfile"
+    fi
+    echo 'ENV PATH="/opt/npm-bin:${PATH}"' >> "$dockerfile"
   fi
 
   cat >> "$dockerfile" <<'EOF'

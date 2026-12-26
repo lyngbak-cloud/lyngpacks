@@ -26,17 +26,31 @@ dotnet_generate_builder() {
   # Cache mount prefix for NuGet (only when USE_CACHE_MOUNTS is enabled)
   local mount_prefix=""
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    mount_prefix="--mount=type=cache,target=/root/.nuget/packages,sharing=shared "
+    mount_prefix="--mount=type=cache,id=$(get_cache_id nuget),target=/root/.nuget/packages,sharing=shared "
   fi
 
-  # .NET build environment variables and layer caching setup
-  # Copy all source first, then use multi-stage caching via NuGet cache mount
+  local tool_restore=""
+  if [ -f "$build_dir/.config/dotnet-tools.json" ]; then
+    tool_restore="dotnet tool restore && "
+  fi
+
   cat >> "$dockerfile" <<'EOF'
 # .NET build optimizations
 ENV NUGET_XMLDOC_MODE=skip
 ENV DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
+
+EOF
+
+  dotnet_manifest_files "$build_dir" | jq -Rr '"COPY [\(tojson), \(tojson)]"' >> "$dockerfile"
+
+  if [ -n "$tool_restore" ]; then
+    echo "RUN ${mount_prefix}dotnet tool restore" >> "$dockerfile"
+  fi
+
+  cat >> "$dockerfile" <<EOF
+RUN ${mount_prefix}dotnet restore || true
 
 # Copy source code
 COPY . .
@@ -46,26 +60,29 @@ EOF
   # Build/publish layer with NuGet cache mount
   if [ -n "$build_command" ]; then
     cat >> "$dockerfile" <<EOF
-RUN ${mount_prefix}if [ -f .config/dotnet-tools.json ]; then dotnet tool restore; fi \\
-    && dotnet restore \\
+RUN ${mount_prefix}${tool_restore}dotnet restore \\
     && ${build_command}
 EOF
   else
     # Publish to bin/publish/ relative to each project
-    # Build must succeed (separate RUN); cleanup can fail gracefully
     cat >> "$dockerfile" <<EOF
-RUN ${mount_prefix}if [ -f .config/dotnet-tools.json ]; then dotnet tool restore; fi \\
-    && dotnet restore \\
-    && dotnet publish --configuration Release --no-restore -p:PublishDir=bin/publish \\
-    && find . -path "*/bin/publish/*" -type f ! -name "*.dll" ! -name "*.json" ! -name "*.pdb" -exec chmod +x {} \\;
-
-# Clean up source files and intermediate artifacts, keep only bin/publish/
-RUN rm -rf */obj */*/obj */*/*/obj 2>/dev/null; \\
+RUN ${mount_prefix}${tool_restore}dotnet publish --configuration Release -p:PublishDir=bin/publish \\
+    && find . -path "*/bin/publish/*" -type f ! -name "*.dll" ! -name "*.json" ! -name "*.pdb" -exec chmod +x {} \\; \\
+    && { rm -rf */obj */*/obj */*/*/obj 2>/dev/null; \\
     rm -rf */bin/Release/net* */bin/Debug 2>/dev/null; \\
     find . -maxdepth 3 -type f \\( -name "*.cs" -o -name "*.fs" -o -name "*.vb" -o -name "*.csproj" -o -name "*.fsproj" -o -name "*.vbproj" -o -name "*.sln" -o -name "*.slnx" \\) -delete 2>/dev/null; \\
-    (rm -rf .git .github .config/dotnet-tools.json 2>/dev/null || true)
+    rm -rf .git .github .config/dotnet-tools.json 2>/dev/null || true; }
 EOF
   fi
+}
+
+dotnet_manifest_files() {
+  local build_dir="$1"
+  (cd "$build_dir" && find . \( -name .git -o -name bin -o -name obj -o -name node_modules \) -prune -o -type f \( \
+    -name '*.csproj' -o -name '*.fsproj' -o -name '*.vbproj' -o -name '*.sln' -o -name '*.slnx' \
+    -o -name Directory.Build.props -o -name Directory.Build.targets -o -name Directory.Packages.props \
+    -o -iname nuget.config -o -name global.json -o -name packages.lock.json -o -path ./.config/dotnet-tools.json \
+    \) -print) | sed 's|^\./||' | LC_ALL=C sort
 }
 
 # Generate runtime stage base for .NET

@@ -23,7 +23,7 @@ Rust version is resolved in this order:
 
 ## Build Process
 
-Lyngpacks generates a multi-stage Dockerfile with an optimized dependency caching strategy:
+Lyngpacks generates a multi-stage Dockerfile. With BuildKit cache mounts enabled, the Cargo registry, git checkouts and the `target/` directory persist between builds, so only crates that changed are recompiled:
 
 ```dockerfile
 # Builder stage
@@ -34,21 +34,19 @@ WORKDIR /build
 ENV CARGO_HOME=/usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup
 
-# Layer 1: Copy dependency manifests
-COPY Cargo.toml Cargo.lock* ./
+# Only when rust-toolchain or rust-toolchain.toml exists
+COPY rust-toolchain.toml ./
+RUN cargo --version
 
-# Layer 2: Create dummy source and build deps (CACHED when Cargo.toml unchanged)
-RUN mkdir -p src && echo 'fn main() {}' > src/main.rs
-RUN cargo build --release && rm -rf src
-
-# Layer 3: Copy real source code
 COPY . .
 
-# Layer 4: Touch main.rs and rebuild (only app code recompiles)
-RUN touch src/main.rs
-RUN cargo build --release \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/build/target \
+    find . -path ./target -prune -o -type f -exec touch {} + \
+    && cargo build --release \
     && cp target/release/myapp /build/app \
-    && rm -rf src target Cargo.toml Cargo.lock .git
+    && rm -rf src Cargo.toml Cargo.lock .git
 
 # Runtime stage
 FROM debian:trixie-slim
@@ -61,17 +59,11 @@ ENV RUST_LOG=info
 
 ### Dependency Caching Strategy
 
-Rust's dependency caching uses a "dummy source" technique:
+- The toolchain from `rust-toolchain` / `rust-toolchain.toml` (including its `components` and `targets`) is installed in its own step, cached until that file changes.
+- With cache mounts, `target/` is kept between builds, like the Heroku Rust buildpack does. Source files are touched before `cargo build`, so workspace crates always rebuild while unchanged dependencies are reused.
+- Without cache mounts, the source is copied and built in a single step and `target/` is removed from the image.
 
-1. Copy `Cargo.toml` and `Cargo.lock`
-2. Create a minimal `fn main() {}` source file
-3. Run `cargo build --release` to compile all dependencies
-4. Remove the dummy source
-5. Copy the real source code
-6. Touch `src/main.rs` to invalidate only the application crate
-7. Rebuild -- only the application code recompiles
-
-This ensures that dependency compilation is cached across builds when only source code changes.
+If `BUILD_COMMAND` fails, the build fails.
 
 ### Binary Detection
 
@@ -80,10 +72,6 @@ The binary name is automatically detected from `Cargo.toml`:
 1. `[[bin]]` section `name` field
 2. `[package]` section `name` field
 3. Falls back to `app`
-
-### Workspace Projects
-
-For workspace projects (when `[workspace]` is present in `Cargo.toml`), all workspace member `Cargo.toml` files are copied for proper dependency resolution.
 
 ### Static Assets
 
@@ -114,17 +102,13 @@ RUST_LOG=info
 
 ## Caching
 
-### Docker Layer Caching
-
-The dummy-source technique ensures that `cargo build --release` for dependencies is cached when only source code changes. A full dependency rebuild only happens when `Cargo.toml` or `Cargo.lock` is modified.
-
 ### BuildKit Cache Mounts
 
 When `BUILD_CACHE_DIR` is configured, BuildKit cache mounts are used:
 
 | Cache Path | Contents |
 |-----------|----------|
-| `/cache/cargo` | Cargo registry (`/usr/local/cargo/registry`) and build artifacts (`/build/target`) |
+| `/cache/cargo` | Cargo registry (`/usr/local/cargo/registry`), git dependencies (`/usr/local/cargo/git`) and build artifacts (`/build/target`) |
 
 ### Registry Cache
 

@@ -159,6 +159,8 @@ Lyngpacks supports both the full and shorthand `build` syntax:
   </Tab>
 </Tabs>
 
+`build.target` selects the stage to build. `build.args` accepts the map or the list form. Every build variable is passed to each service as a build arg; a value set in `build.args` takes precedence, and an arg listed without a value (`- NODE_ENV` or `NODE_ENV:`) takes its value from the build variable of the same name.
+
 ## Services Without Build Sections
 
 Services without a `build` section (e.g., database services using pre-built images) are skipped:
@@ -182,7 +184,7 @@ Only `api` and `web` are built; `postgres` and `redis` are ignored.
 
 ## Build Caching with Compose
 
-Registry-based caching works with compose builds. Each service gets its own cache image:
+Registry-based caching works with compose builds. Each service gets its own cache image, `CACHE_IMAGE` suffixed with `-<service>` (for example `registry.io/myapp:buildcache-api`):
 
 ```bash
 docker run --rm \

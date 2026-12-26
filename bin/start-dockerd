@@ -1,0 +1,16 @@
+#!/bin/bash
+docker info >/dev/null 2>&1 && exit 0
+if ! pgrep -x supervisord >/dev/null 2>&1; then
+  if [ -f /etc/supervisord.conf ]; then
+    SUPERVISORD_CONF=/etc/supervisord.conf
+  else
+    SUPERVISORD_CONF=/etc/supervisor/supervisord.conf
+  fi
+  /usr/bin/supervisord -c "$SUPERVISORD_CONF" >/tmp/supervisord.log 2>&1 &
+fi
+for _ in $(seq 150); do
+  docker info >/dev/null 2>&1 && exit 0
+  sleep 0.2
+done
+echo "Docker daemon failed to start within 30 seconds" >&2
+exit 1

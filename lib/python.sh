@@ -64,6 +64,43 @@ python_is_uv_project() {
   [ -f "$build_dir/uv.lock" ]
 }
 
+PYTHON_UV_VERSION="0.13.15"
+PYTHON_POETRY_VERSION="2.5.3"
+PYTHON_PIPENV_VERSION="2026.13.0"
+
+python_package_manager() {
+  local build_dir="$1"
+  if python_is_uv_project "$build_dir"; then echo uv
+  elif [ -f "$build_dir/requirements.txt" ]; then echo pip
+  elif [ -f "$build_dir/Pipfile" ]; then echo pipenv
+  elif [ -f "$build_dir/poetry.lock" ]; then echo poetry
+  elif [ -f "$build_dir/pyproject.toml" ]; then echo pyproject
+  else echo none
+  fi
+}
+
+python_needs_full_source() {
+  local build_dir="$1"
+  local pm="$2"
+  case "$pm" in
+    pip)
+      grep -qE '^[[:space:]]*(-e|--editable|-r|--requirement|-c|--constraint)([[:space:]=]|$)|^[[:space:]]*(\.|/|file:)|@[[:space:]]*file:' "$build_dir/requirements.txt"
+      ;;
+    pipenv)
+      grep -qE '(^|[{,[:space:]])(path|editable)[[:space:]]*=' "$build_dir/Pipfile"
+      ;;
+    poetry|uv)
+      grep -qE '(^|[{,[:space:]])path[[:space:]]*=|^\[tool\.uv\.workspace\]' "$build_dir/pyproject.toml" 2>/dev/null
+      ;;
+    pyproject)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 # Generate builder stage for Python
 # Args: dockerfile_path, build_dir, build_command
 python_generate_builder() {
@@ -71,82 +108,119 @@ python_generate_builder() {
   local build_dir="$2"
   local build_command="$3"
 
+  local pm full_source=false
+  pm=$(python_package_manager "$build_dir")
+  python_needs_full_source "$build_dir" "$pm" && full_source=true
+
   # Cache mount prefix (only when BUILD_CACHE_DIR is set for persistent storage)
-  local mount_prefix=""
+  local pip_mount="" mount_prefix="" cache_cleanup=""
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    mount_prefix="--mount=type=cache,target=/root/.cache/pip,sharing=shared --mount=type=cache,target=/root/.cache/uv,sharing=shared "
+    pip_mount="--mount=type=cache,target=/root/.cache/pip,sharing=shared "
+    case "$pm" in
+      uv) mount_prefix="--mount=type=cache,target=/root/.cache/uv,sharing=shared " ;;
+      poetry) mount_prefix="${pip_mount}--mount=type=cache,target=/root/.cache/pypoetry,sharing=shared " ;;
+      pipenv) mount_prefix="${pip_mount}--mount=type=cache,target=/root/.cache/pipenv,sharing=shared " ;;
+      *) mount_prefix="$pip_mount" ;;
+    esac
+  else
+    cache_cleanup=" \\
+    && rm -rf /root/.cache"
   fi
 
-  # Python-optimized layer caching: copy requirements first, pip install, then copy rest
   cat >> "$dockerfile" <<'EOF'
-# Copy dependency files first for layer caching (pip install cached if requirements unchanged)
-COPY requirements.txt* pyproject.toml* poetry.lock* Pipfile* uv.lock* ./
 ENV PYTHONUNBUFFERED=1
 ENV LANG=en_US.UTF-8
 EOF
 
-  if python_is_uv_project "$build_dir"; then
+  local venv activate install finish=""
+  if [ "$pm" = "uv" ]; then
     # uv project: use native uv for package management
+    venv="/app/.venv"
+    activate=""
+    [ "$USE_CACHE_MOUNTS" = "true" ] && echo 'ENV UV_LINK_MODE=copy' >> "$dockerfile"
     cat >> "$dockerfile" <<EOF
-RUN ${mount_prefix}pip install uv \\
-    && uv venv /app/.venv \\
-    && UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --locked --no-dev
-
-# Copy rest of source code (this layer changes on every code change)
-COPY . .
+RUN ${pip_mount}pip install uv==${PYTHON_UV_VERSION}${cache_cleanup}
 EOF
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-RUN ${build_command} \\
-    && find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; \\
-       (rm -rf .git .github .gitignore test tests pytest.ini .pytest_cache .coverage htmlcov 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-RUN if [ -f manage.py ]; then /app/.venv/bin/python manage.py collectstatic --noinput 2>/dev/null || true; fi \
-    && find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; \
-       (rm -rf .git .github .gitignore test tests pytest.ini .pytest_cache .coverage htmlcov 2>/dev/null || true)
-EOF
+    install="uv venv /app/.venv \\
+    && UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --locked --no-default-groups"
+    if [ "$full_source" = false ]; then
+      install="${install} --no-install-project"
+      finish="UV_PROJECT_ENVIRONMENT=/app/.venv uv sync --locked --no-default-groups"
     fi
-    echo 'ENV PATH="/app/.venv/bin:$PATH"' >> "$dockerfile"
   else
     # Non-uv Python: use pip/pipenv/poetry with venv
-    # Split into two layers for better caching:
-    # Layer 1: venv creation + pip upgrade (rarely changes - only on Python version change)
-    # Layer 2: pip install (cached if requirements unchanged)
-    cat >> "$dockerfile" <<'EOF'
-# Create virtualenv (cached unless Python version changes)
-RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --upgrade pip
-EOF
-    # pip install layer (cached if requirements unchanged)
+    venv="/opt/venv"
+    activate=". /opt/venv/bin/activate && "
     cat >> "$dockerfile" <<EOF
-RUN ${mount_prefix}. /opt/venv/bin/activate \\
-    && if [ -f requirements.txt ]; then pip install -r requirements.txt; \\
-       elif [ -f Pipfile.lock ]; then pip install pipenv && pipenv install --deploy; \\
-       elif [ -f Pipfile ]; then pip install pipenv && pipenv install; \\
-       elif [ -f poetry.lock ]; then pip install poetry && poetry install --no-interaction --no-ansi; \\
-       elif [ -f pyproject.toml ]; then pip install .; fi
-
-# Copy rest of source code (this layer changes on every code change)
-COPY . .
+# Create virtualenv (cached unless Python version changes)
+RUN ${pip_mount}python -m venv /opt/venv \\
+    && /opt/venv/bin/pip install --upgrade pip${cache_cleanup}
 EOF
-    # Build/collectstatic layer with cleanup
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-RUN . /opt/venv/bin/activate && ${build_command} \\
-    && find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; \\
-       (rm -rf .git .github .gitignore test tests pytest.ini .pytest_cache .coverage htmlcov 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-RUN . /opt/venv/bin/activate && if [ -f manage.py ]; then python manage.py collectstatic --noinput 2>/dev/null || true; fi \
-    && find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; \
-       (rm -rf .git .github .gitignore test tests pytest.ini .pytest_cache .coverage htmlcov 2>/dev/null || true)
-EOF
-    fi
-    echo 'ENV PATH="/opt/venv/bin:$PATH"' >> "$dockerfile"
+    case "$pm" in
+      pip)
+        install="pip install -r requirements.txt"
+        ;;
+      pipenv)
+        echo "RUN ${pip_mount}python -m venv /opt/pipenv && /opt/pipenv/bin/pip install pipenv==${PYTHON_PIPENV_VERSION}${cache_cleanup}" >> "$dockerfile"
+        if [ -f "$build_dir/Pipfile.lock" ]; then
+          install="/opt/pipenv/bin/pipenv install --deploy"
+        else
+          install="/opt/pipenv/bin/pipenv install"
+        fi
+        ;;
+      poetry)
+        echo "RUN ${pip_mount}python -m venv /opt/poetry && /opt/poetry/bin/pip install poetry==${PYTHON_POETRY_VERSION}${cache_cleanup}" >> "$dockerfile"
+        install="/opt/poetry/bin/poetry sync --only main --no-interaction --no-ansi"
+        if [ "$full_source" = false ]; then
+          finish="${install}"
+          install="${install} --no-root"
+        fi
+        ;;
+      pyproject)
+        install="pip install ."
+        ;;
+    esac
   fi
+
+  # Python-optimized layer caching: copy requirements first, pip install, then copy rest
+  if [ "$full_source" = true ]; then
+    echo "COPY . ." >> "$dockerfile"
+  else
+    echo "# Copy dependency files first for layer caching (pip install cached if requirements unchanged)" >> "$dockerfile"
+    echo "COPY requirements.txt* pyproject.toml* poetry.lock* Pipfile* uv.lock* ./" >> "$dockerfile"
+  fi
+
+  if [ "$pm" != "none" ]; then
+    cat >> "$dockerfile" <<EOF
+RUN ${mount_prefix}${activate}${install}${cache_cleanup}
+EOF
+  fi
+
+  if [ "$full_source" = false ]; then
+    echo "" >> "$dockerfile"
+    echo "# Copy rest of source code (this layer changes on every code change)" >> "$dockerfile"
+    echo "COPY . ." >> "$dockerfile"
+  fi
+
+  local step
+  if [ -n "$build_command" ]; then
+    step="${build_command}"
+  else
+    step="if [ -f manage.py ] && [ \"\${DISABLE_COLLECTSTATIC:-0}\" = 0 ] && ${venv}/bin/python -c 'import django' 2>/dev/null; then ${venv}/bin/python manage.py collectstatic --noinput; fi"
+  fi
+  local run_mount=""
+  if [ -n "$finish" ]; then
+    step="${finish} \\
+    && ${step}"
+    run_mount="$mount_prefix"
+  fi
+
+  cat >> "$dockerfile" <<EOF
+RUN ${run_mount}${activate}${step} \\
+    && (find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null; \\
+       rm -rf .git .github .gitignore test tests pytest.ini .pytest_cache .coverage htmlcov 2>/dev/null; true)${finish:+${cache_cleanup}}
+EOF
+  echo "ENV PATH=\"${venv}/bin:\$PATH\"" >> "$dockerfile"
 }
 
 # Generate runtime stage base for Python (apt-get install, user creation)
@@ -155,11 +229,21 @@ python_generate_runtime_base() {
   local dockerfile="$1"
   local runtime_image="$2"
   local build_dir="$3"
+  local is_dhi_image="${4:-false}"
+  local dhi_user="${5:-nonroot}"
 
-  # Detect dependencies
-  python_detect_dependencies "$build_dir"
+  local owner="1000:1000"
+  if [ "$is_dhi_image" = true ]; then
+    owner="${dhi_user}:${dhi_user}"
+    cat >> "$dockerfile" <<DOCKERFILE_FOOTER
 
-  cat >> "$dockerfile" <<DOCKERFILE_FOOTER
+# Runtime stage (Docker Hardened Image - uses ${dhi_user} user)
+FROM ${runtime_image}
+DOCKERFILE_FOOTER
+  else
+    python_detect_dependencies "$build_dir"
+
+    cat >> "$dockerfile" <<DOCKERFILE_FOOTER
 
 # Runtime stage
 FROM ${runtime_image}
@@ -170,24 +254,36 @@ RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
     mkdir -p /home/miget && chown 1000:1000 /home/miget
 DOCKERFILE_FOOTER
 
-  # Install runtime dependencies BEFORE copying app (for layer caching)
-  if [ -n "$PYTHON_APT_PACKAGES" ]; then
-    cat >> "$dockerfile" <<EOF
+    # Install runtime dependencies BEFORE copying app (for layer caching)
+    if [ -n "$PYTHON_APT_PACKAGES" ]; then
+      cat >> "$dockerfile" <<EOF
 
 # Install runtime dependencies BEFORE copying app (for layer caching)
 RUN ${APT_EOL_FIX} \\
     && apt-get update && apt-get install -y --no-install-recommends ${PYTHON_APT_PACKAGES} \\
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 EOF
+    fi
   fi
 
-  cat >> "$dockerfile" <<'DOCKERFILE_FOOTER'
+  local venv="/opt/venv"
+  python_is_uv_project "$build_dir" && venv="/app/.venv"
+
+  cat >> "$dockerfile" <<EOF
 
 WORKDIR /app
 
-# Copy application from builder
-COPY --from=builder --chown=1000:1000 /build /app
-DOCKERFILE_FOOTER
+# Copy virtualenv from builder
+COPY --from=builder --chown=${owner} ${venv} ${venv}
+ENV PATH="${venv}/bin:\$PATH"
+
+# Python production environment
+ENV PYTHONUNBUFFERED=1
+ENV LANG=en_US.UTF-8
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONPATH=/app
+ENV FORWARDED_ALLOW_IPS=*
+EOF
 }
 
 # Generate runtime stage environment for Python
@@ -198,68 +294,14 @@ python_generate_runtime() {
   local dhi_user="$3"
   local build_dir="$4"
 
-  local is_uv=false
-  python_is_uv_project "$build_dir" && is_uv=true
+  local owner="1000:1000"
+  [ "$is_dhi_image" = true ] && owner="${dhi_user}:${dhi_user}"
+  local exclude=""
+  python_is_uv_project "$build_dir" && exclude="--exclude=.venv "
 
-  if [ "$is_dhi_image" = true ]; then
-    if [ "$is_uv" = true ]; then
-      cat >> "$dockerfile" <<EOF
+  cat >> "$dockerfile" <<EOF
 
-# Copy uv venv from builder
-COPY --from=builder --chown=${dhi_user}:${dhi_user} /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:\$PATH"
-
-# Python production environment
-ENV PYTHONUNBUFFERED=1
-ENV LANG=en_US.UTF-8
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONPATH=/app
-ENV FORWARDED_ALLOW_IPS=*
+# Copy application from builder
+COPY --from=builder --chown=${owner} ${exclude}/build /app
 EOF
-    else
-      cat >> "$dockerfile" <<EOF
-
-# Copy virtualenv from builder
-COPY --from=builder --chown=${dhi_user}:${dhi_user} /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:\$PATH"
-
-# Python production environment
-ENV PYTHONUNBUFFERED=1
-ENV LANG=en_US.UTF-8
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONPATH=/app
-ENV FORWARDED_ALLOW_IPS=*
-EOF
-    fi
-  else
-    if [ "$is_uv" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-
-# Copy uv venv from builder
-COPY --from=builder --chown=1000:1000 /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH"
-
-# Python production environment
-ENV PYTHONUNBUFFERED=1
-ENV LANG=en_US.UTF-8
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONPATH=/app
-ENV FORWARDED_ALLOW_IPS=*
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-
-# Copy virtualenv from builder
-COPY --from=builder --chown=1000:1000 /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-
-# Python production environment
-ENV PYTHONUNBUFFERED=1
-ENV LANG=en_US.UTF-8
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONPATH=/app
-ENV FORWARDED_ALLOW_IPS=*
-EOF
-    fi
-  fi
 }
