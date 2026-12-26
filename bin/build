@@ -598,9 +598,9 @@ detect_ports() {
 # Add image to results array
 add_image_result() {
   local image=$1
-  local ports_json
+  local ports_json=${2:-}
 
-  ports_json=$(detect_ports "$image")
+  [ -n "$ports_json" ] || ports_json=$(detect_ports "$image")
 
   # Validate ports_json is valid JSON array, default to empty array if not
   if ! echo "$ports_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -2338,7 +2338,11 @@ if [ "$BUILD_EXIT" -ne 0 ]; then
 fi
 rm -f "$BUILD_OUTPUT"
 
-add_image_result "$OUTPUT_IMAGE"
+if [ "$IS_DHI_IMAGE" = true ]; then
+  add_image_result "$OUTPUT_IMAGE"
+else
+  add_image_result "$OUTPUT_IMAGE" '["5000/tcp"]'
+fi
 
 # Calculate build time
 BUILD_END=$(date +%s)
