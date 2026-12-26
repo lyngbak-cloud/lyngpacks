@@ -1,4 +1,4 @@
-.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-nodejs test-python test-go test-rust test-dotnet clean install
+.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-go-builder test-nodejs test-python test-go test-rust test-dotnet clean install test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder test-clojure-builder test-java-builder test-dotnet-builder test-elixir-builder test-python-builder
 
 # Variables
 REGISTRY ?= lyngbak
@@ -65,12 +65,49 @@ test-build-meta:
 	@echo "Running build-metadata helper tests..."
 	./test/test-build-meta.sh
 
+test-buildpacks:
+	./test/test-buildpacks.sh
+
+test-kotlin-builder:
+	./test/test-kotlin-builder.sh
+
 test-nodejs-builder:
 	./test/test-nodejs-builder.sh
+
+test-go-builder:
+	./test/test-go-builder.sh
+
+test-bun-deno-builder:
+	./test/test-bun-deno-builder.sh
+
+test-rust-builder:
+	./test/test-rust-builder.sh
+
+test-ruby-builder:
+	./test/test-ruby-builder.sh
+
+test-clojure-builder:
+	./test/test-clojure-builder.sh
+
+test-java-builder:
+	./test/test-java-builder.sh
+
+test-dotnet-builder:
+	./test/test-dotnet-builder.sh
+
+test-elixir-builder:
+	./test/test-elixir-builder.sh
+
+test-python-builder:
+	./test/test-python-builder.sh
 
 test-php:
 	@echo "Running PHP build tests..."
 	./test/test-php.sh
+
+test-scala:
+	@echo "Running Scala build tests..."
+	./test/test-scala.sh
 
 test-inject-env:
 	@echo "Running custom env injection tests..."
@@ -133,7 +170,7 @@ test-dotnet:
 		-e OUTPUT_IMAGE=test-dotnet:latest \
 		$(FULL_IMAGE)
 
-test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder
+test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks test-go-builder test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder test-clojure-builder test-java-builder test-dotnet-builder test-elixir-builder test-python-builder
 	@echo "All tests passed ✓"
 
 clean:

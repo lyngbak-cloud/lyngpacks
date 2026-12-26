@@ -76,11 +76,61 @@ scala_is_play_app() {
 scala_uses_native_packager() {
   local build_dir="$1"
 
-  if [ -f "$build_dir/project/plugins.sbt" ] && grep -q "sbt-native-packager" "$build_dir/project/plugins.sbt"; then
+  if grep -qs "sbt-native-packager" "$build_dir"/project/*.sbt; then
     echo "true"
   else
     echo "false"
   fi
+}
+
+scala_uses_assembly() {
+  local build_dir="$1"
+
+  if grep -qs "sbt-assembly" "$build_dir"/project/*.sbt; then
+    echo "true"
+  else
+    echo "false"
+  fi
+}
+
+scala_sbt_opts() {
+  local opts=""
+  local opt
+  for opt in ${SBT_OPTS:-}; do
+    opt="${opt#-J}"
+    opts="${opts:+$opts }${opt}"
+  done
+  if [ -z "$opts" ]; then
+    opts="-Xmx2G -XX:MaxMetaspaceSize=512m"
+  fi
+  printf '%s' "$opts" | sed -e 's/[\\"$]/\\&/g'
+}
+
+scala_sbt_tasks() {
+  local build_dir="$1"
+  local is_play_app="$2"
+  local uses_native_packager="$3"
+
+  local tasks="${SBT_TASKS:-compile stage}"
+  if [ "$tasks" = "compile stage" ] && [ "$is_play_app" != "true" ] && [ "$uses_native_packager" != "true" ] \
+    && [ "$(scala_uses_assembly "$build_dir")" = "true" ]; then
+    tasks="compile assembly"
+  fi
+  if [ -n "${SBT_PRE_TASKS:-}" ]; then
+    tasks="${SBT_PRE_TASKS} ${tasks}"
+  fi
+  if [ "${SBT_CLEAN:-false}" = "true" ]; then
+    tasks="clean ${tasks}"
+  fi
+  if [ -n "${SBT_PROJECT:-}" ]; then
+    local prefixed=""
+    local task
+    for task in $tasks; do
+      prefixed="${prefixed:+$prefixed }${SBT_PROJECT}/${task}"
+    done
+    tasks="$prefixed"
+  fi
+  echo "$tasks"
 }
 
 # Generate builder stage for Scala (sbt)
@@ -124,97 +174,62 @@ scala_generate_builder() {
   fi
 
   # Scala/sbt build environment
-  cat >> "$dockerfile" <<'EOF'
+  cat >> "$dockerfile" <<EOF
 # Scala/sbt build environment
 ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
-ENV SBT_OPTS="-Xmx2G -XX:MaxMetaspaceSize=512m"
+ENV SBT_OPTS="$(scala_sbt_opts)"
 EOF
 
-  # Copy sbt build files first for layer caching
-  cat >> "$dockerfile" <<'EOF'
-
-# Copy sbt build files for layer caching (dependencies cached if build files unchanged)
-COPY build.sbt ./
-COPY project/ project/
-EOF
-
+  local mounts=""
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    # BuildKit cache mounts for sbt/ivy/coursier
+    mounts="--mount=type=cache,id=${sbt_id},target=/root/.sbt,sharing=shared \\
+    --mount=type=cache,id=${ivy_id},target=/root/.ivy2,sharing=shared \\
+    --mount=type=cache,id=${coursier_id},target=/root/.cache/coursier,sharing=shared \\
+    "
+  fi
+
+  local sbt_files=()
+  local f
+  for f in "$build_dir"/*.sbt; do
+    [ -f "$f" ] && sbt_files+=("\"$(basename "$f")\"")
+  done
+
+  if [ ${#sbt_files[@]} -gt 0 ] || [ -d "$build_dir/project" ]; then
+    echo "" >> "$dockerfile"
+    echo "# Copy sbt build files for layer caching (dependencies cached if build files unchanged)" >> "$dockerfile"
+    if [ ${#sbt_files[@]} -gt 0 ]; then
+      echo "COPY [$(printf '%s,' "${sbt_files[@]}")\"./\"]" >> "$dockerfile"
+    fi
+    if [ -d "$build_dir/project" ]; then
+      echo "COPY project/ project/" >> "$dockerfile"
+    fi
     cat >> "$dockerfile" <<EOF
 
 # Download dependencies using sbt (cached if build files unchanged)
-RUN --mount=type=cache,id=${sbt_id},target=/root/.sbt,sharing=shared \\
-    --mount=type=cache,id=${ivy_id},target=/root/.ivy2,sharing=shared \\
-    --mount=type=cache,id=${coursier_id},target=/root/.cache/coursier,sharing=shared \\
-    sbt update || true
-
-# Copy rest of source code
-COPY . .
+RUN ${mounts}sbt update || true
 EOF
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-RUN --mount=type=cache,id=${sbt_id},target=/root/.sbt,sharing=shared \\
-    --mount=type=cache,id=${ivy_id},target=/root/.ivy2,sharing=shared \\
-    --mount=type=cache,id=${coursier_id},target=/root/.cache/coursier,sharing=shared \\
-    ${build_command} \\
-    && (rm -rf .git .github .gitignore src/ project/ build.sbt 2>/dev/null || true)
-EOF
-    else
-      # Default sbt build command
-      local sbt_tasks="compile stage"
-      if [ "$is_play_app" = "true" ]; then
-        sbt_tasks="compile stage"
-      elif [ "$uses_native_packager" = "true" ]; then
-        sbt_tasks="compile stage"
-      else
-        sbt_tasks="compile assembly"
-      fi
-
-      cat >> "$dockerfile" <<EOF
-
-# Build and cleanup source files
-RUN --mount=type=cache,id=${sbt_id},target=/root/.sbt,sharing=shared \\
-    --mount=type=cache,id=${ivy_id},target=/root/.ivy2,sharing=shared \\
-    --mount=type=cache,id=${coursier_id},target=/root/.cache/coursier,sharing=shared \\
-    sbt ${sbt_tasks} \\
-    && (rm -rf .git .github .gitignore src/ project/ build.sbt 2>/dev/null || true)
-EOF
-    fi
-  else
-    # No cache mounts
-    cat >> "$dockerfile" <<'EOF'
-
-# Download dependencies using sbt
-RUN sbt update || true
-
-# Copy rest of source code
-COPY . .
-EOF
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-
-RUN ${build_command} \\
-    && (rm -rf .git .github .gitignore src/ project/ build.sbt 2>/dev/null || true)
-EOF
-    else
-      local sbt_tasks="compile stage"
-      if [ "$is_play_app" = "true" ]; then
-        sbt_tasks="compile stage"
-      elif [ "$uses_native_packager" = "true" ]; then
-        sbt_tasks="compile stage"
-      else
-        sbt_tasks="compile assembly"
-      fi
-
-      cat >> "$dockerfile" <<EOF
-
-# Build and cleanup source files
-RUN sbt ${sbt_tasks} \\
-    && (rm -rf .git .github .gitignore src/ project/ build.sbt 2>/dev/null || true)
-EOF
-    fi
   fi
+
+  local build_step="$build_command"
+  if [ -z "$build_step" ]; then
+    build_step="sbt $(scala_sbt_tasks "$build_dir" "$is_play_app" "$uses_native_packager")"
+  fi
+
+  local cleanup="rm -rf .git .github .gitignore src/ project/ *.sbt 2>/dev/null || true"
+  if [ -z "$build_command" ] && { [ "$is_play_app" = "true" ] || [ "$uses_native_packager" = "true" ]; } \
+    && [ "${KEEP_SBT_CACHE:-false}" != "true" ]; then
+    cleanup="rm -rf target/scala-* target/streams 2>/dev/null; find target/resolution-cache -mindepth 1 ! -name reports ! -name '*-compile.xml' -exec rm -rf {} + 2>/dev/null; ${cleanup}"
+  fi
+
+  cat >> "$dockerfile" <<EOF
+
+# Copy rest of source code
+COPY . .
+
+# Build and cleanup source files
+RUN ${mounts}${build_step} \\
+    && (${cleanup})
+EOF
 }
 
 # Generate runtime stage base for Scala

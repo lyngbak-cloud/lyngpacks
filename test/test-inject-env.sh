@@ -113,6 +113,19 @@ assert "LYNGPACKS_VERSION is not passed through" \
   '! grep -q "PACKS_VERSION=" "$DOCKERFILE"' \
   "$(grep 'PACKS_VERSION' "$DOCKERFILE")"
 
+export KUBERNETES_SERVICE_HOST="10.43.0.1" KUBERNETES_PORT="tcp://10.43.0.1:443"
+export REDIS_SERVICE_HOST="10.43.1.2" REDIS_SERVICE_PORT="6379" REDIS_PORT="tcp://10.43.1.2:6379"
+export REDIS_PORT_6379_TCP_ADDR="10.43.1.2" NODE_VERSION="" USE_CACHE_MOUNTS="true"
+export APP_PORT="8080" UPSTREAM_PORT="tcp://example.com:80"
+: > "$DOCKERFILE"
+inject_custom_env_vars "$DOCKERFILE"
+assert "pod and service-link vars are not passed through" \
+  '! grep -qE "^ENV (KUBERNETES_|REDIS_|NODE_VERSION=|USE_CACHE_MOUNTS=)" "$DOCKERFILE"' \
+  "$(grep -E 'KUBERNETES_|REDIS_|NODE_VERSION|USE_CACHE_MOUNTS' "$DOCKERFILE")"
+assert "user port vars are still passed through" \
+  'grep -q "^ENV APP_PORT=" "$DOCKERFILE" && grep -q "^ENV UPSTREAM_PORT=" "$DOCKERFILE"' \
+  "$(cat "$DOCKERFILE")"
+
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
 [ "$TESTS_FAILED" -eq 0 ] || exit 1

@@ -104,6 +104,19 @@ ruby_detect_local_gems() {
   fi
 }
 
+ruby_gemfile_needs_full_source() {
+  local build_dir="$1"
+
+  [ -f "$build_dir/Gemfile" ] || return 1
+  grep -qE "^[[:space:]]*(gemspec|eval_gemfile|require_relative|require|load|instance_eval)([[:space:](]|$)" "$build_dir/Gemfile" && return 0
+  grep -qE "(^|[[:space:],(])(:path[[:space:]]*=>|path[[:space:]]*\(?[[:space:]]*['\"])" "$build_dir/Gemfile" && return 0
+  grep -oE "file:[[:space:]]*['\"][^'\"]+['\"]" "$build_dir/Gemfile" | grep -vqE "['\"]\.ruby-version['\"]$"
+}
+
+ruby_build_secret_key_base() {
+  printf 'lyngpacks-build-secret-key-base:%s' "${CACHE_KEY:-default}" | sha256sum | cut -d' ' -f1
+}
+
 # Generate builder stage for Ruby
 # Args: dockerfile_path, build_dir, build_command, bundle_without, secondary_lang (deprecated), is_dhi
 ruby_generate_builder() {
@@ -116,7 +129,7 @@ ruby_generate_builder() {
 
   # Generate SECRET_KEY_BASE for build (needed for asset precompilation)
   local build_secret_key_base
-  build_secret_key_base=$(openssl rand -hex 64 2>/dev/null || head -c 64 /dev/urandom | xxd -p | tr -d '\n')
+  build_secret_key_base=$(ruby_build_secret_key_base)
 
   # Detect dependencies (sets RUBY_APT_PACKAGES and RUBY_APT_DEV_PACKAGES)
   ruby_detect_dependencies "$build_dir"
@@ -174,40 +187,22 @@ EOF
 
   # Cache mount for gem downloads (only when USE_CACHE_MOUNTS is enabled)
   local bundle_mount=""
+  local bundle_global_cache=""
+  local assets_mount=""
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
-    bundle_mount="--mount=type=cache,target=/root/.bundle/cache,sharing=shared "
+    bundle_mount="--mount=type=cache,id=$(get_cache_id bundle),target=/root/.bundle/cache,sharing=shared "
+    bundle_global_cache="BUNDLE_GLOBAL_GEM_CACHE=true "
+    assets_mount="--mount=type=cache,id=$(get_cache_id assets),target=/build/tmp/cache/assets,sharing=shared "
   fi
 
   # Detect local gems (path: references in Gemfile)
   local local_gem_paths
   local_gem_paths=$(ruby_detect_local_gems "$build_dir")
 
-  # Ruby-optimized layer caching: copy Gemfile first, then local gems if any, then bundle install
-  # This avoids bind mount which would invalidate cache on any source change
-  # Check if Gemfile.lock exists for proper COPY command
-  local gemfile_copy="COPY Gemfile Gemfile.lock ./"
-  if [ ! -f "$build_dir/Gemfile.lock" ]; then
-    gemfile_copy="COPY Gemfile ./"
-  fi
-  # Include .ruby-version if it exists (Gemfile may reference it via `ruby file: ".ruby-version"`)
-  if [ -f "$build_dir/.ruby-version" ]; then
-    gemfile_copy="${gemfile_copy}
-COPY .ruby-version ./"
-  fi
-
-  cat >> "$dockerfile" <<EOF
-# Copy Gemfile first for layer caching (bundle install cached if Gemfile unchanged)
-${gemfile_copy}
-EOF
-
-  # If local gems exist, copy their directories before bundle install
-  if [ -n "$local_gem_paths" ]; then
-    info "Detected local gems: $local_gem_paths"
-    for gem_path in $local_gem_paths; do
-      cat >> "$dockerfile" <<EOF
-COPY ${gem_path} ./${gem_path}
-EOF
-    done
+  local full_source_first=false
+  if ruby_gemfile_needs_full_source "$build_dir"; then
+    full_source_first=true
+    info "Gemfile references other project files, copying full source before bundle install"
   fi
 
   # Set deployment mode only if Gemfile.lock exists (deployment requires lockfile)
@@ -220,11 +215,48 @@ EOF
 ENV GEM_HOME=/build/vendor/bundle
 ENV BUNDLE_PATH=/build/vendor/bundle
 ENV PATH="/build/vendor/bundle/bin:\$PATH"
+RUN ${bundler_install}
+EOF
+
+  if [ "$full_source_first" = true ]; then
+    cat >> "$dockerfile" <<'EOF'
+COPY . .
+EOF
+  else
+    # Ruby-optimized layer caching: copy Gemfile first, then local gems if any, then bundle install
+    # This avoids bind mount which would invalidate cache on any source change
+    # Check if Gemfile.lock exists for proper COPY command
+    local gemfile_copy="COPY Gemfile Gemfile.lock ./"
+    if [ ! -f "$build_dir/Gemfile.lock" ]; then
+      gemfile_copy="COPY Gemfile ./"
+    fi
+    # Include .ruby-version if it exists (Gemfile may reference it via `ruby file: ".ruby-version"`)
+    if [ -f "$build_dir/.ruby-version" ]; then
+      gemfile_copy="${gemfile_copy}
+COPY .ruby-version ./"
+    fi
+
+    cat >> "$dockerfile" <<EOF
+# Copy Gemfile first for layer caching (bundle install cached if Gemfile unchanged)
+${gemfile_copy}
+EOF
+
+    # If local gems exist, copy their directories before bundle install
+    if [ -n "$local_gem_paths" ]; then
+      info "Detected local gems: $local_gem_paths"
+      for gem_path in $local_gem_paths; do
+        cat >> "$dockerfile" <<EOF
+COPY ${gem_path} ./${gem_path}
+EOF
+      done
+    fi
+  fi
+
+  cat >> "$dockerfile" <<EOF
 # Bundle install (layer cached when Gemfile and local gems unchanged)
-RUN ${bundle_mount}mkdir -p /build/vendor/bundle && \\
-    ${bundler_install} && \\
-    bundle config set --local path '/build/vendor/bundle' && \\
-    ${deployment_opt}${bundle_without_opt}bundle install --jobs 4 --retry 3
+RUN ${bundle_mount}bundle config set --local path '/build/vendor/bundle' && \\
+    ${deployment_opt}${bundle_without_opt}${bundle_global_cache}bundle install --jobs 4 --retry 3 && \\
+    rm -rf /build/vendor/bundle/ruby/*/cache
 EOF
 
   # Install secondary buildpack dependencies BEFORE COPY . . for layer caching
@@ -233,11 +265,12 @@ EOF
     buildpack_generate_deps "$dockerfile" "nodejs" "$build_dir"
   fi
 
-  cat >> "$dockerfile" <<'EOF'
+  if [ "$full_source_first" != true ]; then
+    cat >> "$dockerfile" <<'EOF'
 # Copy rest of source code
 COPY . .
-RUN rm -rf .bundle/config bin/bundle
 EOF
+  fi
 
   # Run additional buildpack builds BEFORE assets:precompile (matches Heroku buildpack order)
   # e.g. Node.js heroku-postbuild may set up config needed by Rails asset pipeline
@@ -262,50 +295,34 @@ EOF
     dummy_db_url="sqlite3:///tmp/dummy.sqlite3"
   fi
 
-  if [ "$has_rails_assets" = true ]; then
-    # Rails app with assets - precompile them, then cleanup
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-ENV RAILS_ENV=${rails_env}
-ENV RAILS_GROUPS=assets
-ENV SECRET_KEY_BASE=${build_secret_key_base}
-ENV SECRET_KEY_BASE_DUMMY=1
-ENV DATABASE_URL=${dummy_db_url}
-RUN ${build_command} && \\
-    bundle exec rake assets:precompile && \\
-    bundle exec rake assets:clean && \\
-    (rm -rf .git .github .gitignore test tests spec features .rspec .rubocop* vendor/bundle/ruby/*/cache 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<EOF
-ENV RAILS_ENV=${rails_env}
-ENV RAILS_GROUPS=assets
-ENV SECRET_KEY_BASE=${build_secret_key_base}
-ENV SECRET_KEY_BASE_DUMMY=1
-ENV DATABASE_URL=${dummy_db_url}
-RUN bundle exec rake assets:precompile && \\
-    bundle exec rake assets:clean && \\
-    (rm -rf .git .github .gitignore test tests spec features .rspec .rubocop* vendor/bundle/ruby/*/cache 2>/dev/null || true)
-EOF
-    fi
-  else
-    # Non-Rails or no assets - still cleanup
-    if [ -n "$build_command" ]; then
-      cat >> "$dockerfile" <<EOF
-RUN ${build_command} && \\
-    (rm -rf .git .github .gitignore test tests spec features .rspec .rubocop* vendor/bundle/ruby/*/cache 2>/dev/null || true)
-EOF
-    else
-      cat >> "$dockerfile" <<'EOF'
-RUN rm -rf .git .github .gitignore test tests spec features .rspec .rubocop* vendor/bundle/ruby/*/cache 2>/dev/null || true
-EOF
-    fi
+  local cleanup="(rm -rf .git .github .gitignore test tests spec features .rspec .rubocop* vendor/bundle/ruby/*/cache 2>/dev/null || true) && \\
+    mkdir -p /build/tmp /build/log /build/tmp/pids /build/tmp/cache /build/tmp/sockets"
+  local custom_build=""
+  if [ -n "$build_command" ]; then
+    custom_build="${build_command} && \\
+    "
   fi
 
-  # Create runtime directories in builder stage (needed for DHI images which have no shell)
-  cat >> "$dockerfile" <<'EOF'
-RUN mkdir -p /build/tmp /build/log /build/tmp/pids /build/tmp/cache /build/tmp/sockets
+  if [ "$has_rails_assets" = true ]; then
+    # Rails app with assets - precompile them, then cleanup
+    cat >> "$dockerfile" <<EOF
+ENV RAILS_ENV=${rails_env}
+ENV RAILS_GROUPS=assets
+ENV SECRET_KEY_BASE=${build_secret_key_base}
+ENV SECRET_KEY_BASE_DUMMY=1
+ENV DATABASE_URL=${dummy_db_url}
+RUN ${assets_mount}rm -rf .bundle/config bin/bundle && \\
+    ${custom_build}bundle exec rake assets:precompile && \\
+    bundle exec rake assets:clean && \\
+    ${cleanup}
 EOF
+  else
+    # Non-Rails or no assets - still cleanup
+    cat >> "$dockerfile" <<EOF
+RUN rm -rf .bundle/config bin/bundle && \\
+    ${custom_build}${cleanup}
+EOF
+  fi
 }
 
 # Generate runtime stage base for Ruby (apt-get install, user creation)
@@ -371,7 +388,8 @@ EOF
     cat >> "$dockerfile" <<DOCKERFILE_FOOTER
 
 # Copy application from builder (directories already created in builder stage)
-COPY --from=builder --chown=${dhi_user}:${dhi_user} /build /app
+COPY --from=builder --chown=${dhi_user}:${dhi_user} /build/vendor/bundle /app/vendor/bundle
+COPY --from=builder --chown=${dhi_user}:${dhi_user} --exclude=vendor/bundle /build /app
 DOCKERFILE_FOOTER
   else
     # Standard image - needs apt-get and user creation
@@ -393,7 +411,8 @@ RUN ${APT_EOL_FIX} \\
 WORKDIR /app
 
 # Copy application from builder
-COPY --from=builder --chown=1000:1000 /build /app
+COPY --from=builder --chown=1000:1000 /build/vendor/bundle /app/vendor/bundle
+COPY --from=builder --chown=1000:1000 --exclude=vendor/bundle /build /app
 DOCKERFILE_FOOTER
   fi
 }

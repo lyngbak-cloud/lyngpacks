@@ -355,7 +355,7 @@ elif [ -n "$CACHE_IMAGE" ] || [ -n "$S3_CACHE_BUCKET" ] || [ "$BUILDKIT_USABLE" 
   BUILDKIT_LOCAL=false
   if [ "$BUILDKIT_USABLE" = "true" ]; then
     mkdir -p /run/buildkit /etc/buildkit /var/lib/docker/buildkitd
-    echo 'insecure-entitlements = ["network.host"]' > /etc/buildkit/buildkitd.toml
+    printf '%s\n' 'insecure-entitlements = ["network.host"]' '[worker.oci]' '  gc = true' "  maxUsedSpace = \"${BUILDKIT_MAX_USED_SPACE:-50%}\"" > /etc/buildkit/buildkitd.toml
     buildkitd --addr unix:///run/buildkit/buildkitd.sock --root /var/lib/docker/buildkitd \
       --config /etc/buildkit/buildkitd.toml >/tmp/buildkitd.log 2>&1 &
     BUILDKITD_PID=$!

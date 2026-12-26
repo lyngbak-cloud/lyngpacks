@@ -11,7 +11,7 @@ BUILDPACK_DIR=$(cd "$(dirname "$0")/.." && pwd)
 source "$BUILDPACK_DIR/lib/common.sh"
 
 # Detect language
-LANGUAGE=$(detect_language "$BUILD_DIR")
+LANGUAGE="${RELEASE_LANGUAGE:-$(detect_language "$BUILD_DIR")}"
 LANG_NORMALIZED=$(echo "$LANGUAGE" | tr '[:upper:]' '[:lower:]' | sed 's/ .*//; s/(.*//;')
 
 # Get version
@@ -236,18 +236,28 @@ case "$LANG_NORMALIZED" in
     CLOJURE_UBERJAR=""
     if [ -f "$BUILD_DIR/project.clj" ]; then
       CLOJURE_UBERJAR=$(grep -E ':uberjar-name[[:space:]]+"' "$BUILD_DIR/project.clj" | \
-        sed -E 's/.*"([^"]+)".*/\1/' | head -1)
+        sed -E 's/.*:uberjar-name[[:space:]]+"([^"]+)".*/\1/' | head -1)
+    fi
+    CLOJURE_TARGET="target"
+    CLOJURE_TARGET_PATH=$(grep -E ':target-path[[:space:]]+"' "$BUILD_DIR/project.clj" 2>/dev/null | \
+      sed -E 's/.*:target-path[[:space:]]+"([^"]+)".*/\1/' | head -1)
+    if [ -n "$CLOJURE_TARGET_PATH" ]; then
+      CLOJURE_TARGET=$(echo "$CLOJURE_TARGET_PATH" | sed 's/%s/uberjar/; s|/*$||')
     fi
     if [ -n "$CLOJURE_UBERJAR" ]; then
-      DEFAULT_WEB_PROCESS="java -jar target/uberjar/${CLOJURE_UBERJAR}"
+      DEFAULT_WEB_PROCESS="java -jar ${CLOJURE_TARGET}/${CLOJURE_UBERJAR}"
     else
       # Fall back to project name from defproject
       CLOJURE_PROJECT=$(grep -E "^\(defproject" "$BUILD_DIR/project.clj" | \
-        sed -E 's/\(defproject[[:space:]]+([^[:space:]]+).*/\1/' | head -1)
-      if [ -n "$CLOJURE_PROJECT" ]; then
-        DEFAULT_WEB_PROCESS="java -jar target/uberjar/${CLOJURE_PROJECT}-standalone.jar"
+        sed -E 's/\(defproject[[:space:]]+([^[:space:]]+).*/\1/; s|.*/||' | head -1)
+      CLOJURE_PROJECT_VERSION=$(grep -E '^\(defproject[[:space:]]+[^[:space:]]+[[:space:]]+"' "$BUILD_DIR/project.clj" | \
+        sed -E 's/^\(defproject[[:space:]]+[^[:space:]]+[[:space:]]+"([^"]+)".*/\1/' | head -1)
+      if [ -n "$CLOJURE_PROJECT" ] && [ -n "$CLOJURE_PROJECT_VERSION" ]; then
+        DEFAULT_WEB_PROCESS="java -jar ${CLOJURE_TARGET}/${CLOJURE_PROJECT}-${CLOJURE_PROJECT_VERSION}-standalone.jar"
+      elif [ -n "$CLOJURE_PROJECT" ]; then
+        DEFAULT_WEB_PROCESS="java -jar ${CLOJURE_TARGET}/${CLOJURE_PROJECT}-*-standalone.jar"
       else
-        DEFAULT_WEB_PROCESS="java -jar target/uberjar/app-standalone.jar"
+        DEFAULT_WEB_PROCESS="java -jar ${CLOJURE_TARGET}/*-standalone.jar"
       fi
     fi
     ;;

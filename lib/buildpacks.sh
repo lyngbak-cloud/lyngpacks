@@ -131,29 +131,33 @@ buildpack_generate_deps() {
       # Determine package manager and lockfile
       local lockfile="package-lock.json*"
       local install_cmd="npm ci || npm install"
-      local yarn_id=$(get_cache_id yarn)
-      local npm_id=$(get_cache_id npm)
-      local pnpm_id=$(get_cache_id pnpm)
+      local pm_install=""
+      local cache_mount="--mount=type=cache,id=$(get_cache_id npm),target=/root/.npm,sharing=shared"
 
       if [ -f "$build_dir/pnpm-lock.yaml" ]; then
         lockfile="pnpm-lock.yaml"
-        install_cmd="npm install -g pnpm && pnpm install --frozen-lockfile"
+        pm_install="npm install -g pnpm"
+        install_cmd="pnpm install --frozen-lockfile"
+        cache_mount="--mount=type=cache,id=$(get_cache_id pnpm),target=/root/.local/share/pnpm/store,sharing=shared"
       elif [ -f "$build_dir/yarn.lock" ]; then
         lockfile="yarn.lock"
-        install_cmd="npm install -g yarn && yarn install --frozen-lockfile"
+        pm_install="npm install -g yarn"
+        install_cmd="yarn install --frozen-lockfile"
+        cache_mount="--mount=type=cache,id=$(get_cache_id yarn),target=/usr/local/share/.cache/yarn,sharing=shared"
       fi
 
       local node_options="${NODE_OPTIONS:---max_old_space_size=2560}"
       cat >> "$dockerfile" <<EOF
 # Node.js: environment and lockfiles for layer caching
 ENV NODE_OPTIONS="${node_options}"
-COPY package.json ${lockfile} ./
 EOF
+      if [ -n "$pm_install" ]; then
+        echo "RUN ${pm_install}" >> "$dockerfile"
+      fi
+      echo "COPY package.json ${lockfile} ./" >> "$dockerfile"
       if [ "$USE_CACHE_MOUNTS" = "true" ]; then
         cat >> "$dockerfile" <<EOF
-RUN --mount=type=cache,id=${npm_id},target=/root/.npm,sharing=shared \\
-    --mount=type=cache,id=${yarn_id},target=/root/.yarn,sharing=shared \\
-    --mount=type=cache,id=${pnpm_id},target=/root/.pnpm-store,sharing=shared \\
+RUN ${cache_mount} \\
     ${install_cmd}
 EOF
       else
@@ -261,7 +265,7 @@ EOF
 
 # Generate runtime COPY commands for final image
 # Copies runtimes from builder stage to runtime stage
-# Args: dockerfile, additional_langs array, is_dhi
+# Args: dockerfile, is_dhi, additional "lang:version" pairs
 buildpack_generate_runtime_copies() {
   local dockerfile="$1"
   local is_dhi="$2"
@@ -277,7 +281,10 @@ buildpack_generate_runtime_copies() {
     return
   fi
 
-  for lang in "${additional_langs[@]}"; do
+  local pair lang version
+  for pair in "${additional_langs[@]}"; do
+    lang="${pair%%:*}"
+    version="${pair#*:}"
     case "$lang" in
       nodejs|node)
         cat >> "$dockerfile" <<'EOF'
@@ -287,10 +294,11 @@ COPY --from=builder /usr/local/lib/node_modules /usr/local/lib/node_modules
 EOF
         ;;
       python)
-        cat >> "$dockerfile" <<'EOF'
+        local py_minor=$(echo "$version" | grep -oE '[0-9]+\.[0-9]+' | head -1)
+        cat >> "$dockerfile" <<EOF
 # Runtime: Python
 COPY --from=builder /usr/local/bin/python* /usr/local/bin/
-COPY --from=builder /usr/local/lib/python* /usr/local/lib/
+COPY --from=builder /usr/local/lib/python${py_minor} /usr/local/lib/python${py_minor}
 COPY --from=builder /usr/local/lib/libpython* /usr/local/lib/
 EOF
         ;;
@@ -307,4 +315,24 @@ EOF
         ;;
     esac
   done
+}
+
+buildpack_insert_runtime_copies() {
+  local dockerfile="$1"
+  [ "$2" = "true" ] && return
+  local block
+  block=$(mktemp)
+  echo "# Additional runtimes from multi-buildpack" > "$block"
+  buildpack_generate_runtime_copies "$block" "$2" "${@:3}"
+  echo "" >> "$block"
+  awk -v blockfile="$block" '
+    FNR == NR { stage = ($0 ~ /^FROM /) ? FNR : stage; next }
+    FNR > stage && !done && /^COPY --from=builder .* \/build(\/[^ ]*)? \/app(\/[^ ]*)?$/ {
+      while ((getline line < blockfile) > 0) print line
+      done = 1
+    }
+    { print }
+    END { if (!done) while ((getline line < blockfile) > 0) print line }
+  ' "$dockerfile" "$dockerfile" > "$dockerfile.tmp" && mv "$dockerfile.tmp" "$dockerfile"
+  rm -f "$block"
 }
