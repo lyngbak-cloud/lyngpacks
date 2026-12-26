@@ -1208,10 +1208,29 @@ fi
 
 header "$LANGUAGE app detected"
 
+warn_unsupported_version() {
+  local lang="$1" name="$2" version="${3#v}" oldest have want
+  case "$version" in [0-9]*) ;; *) return 0 ;; esac
+  oldest=$(jq -r --arg l "$lang" '.[$l].lines // [] | first // empty' "$BUILDPACK_DIR/lib/versions.json" 2>/dev/null)
+  [ -n "$oldest" ] || return 0
+  if [ "$oldest" = "${oldest%%.*}" ]; then
+    have="${version%%.*}"
+    want="$oldest"
+  else
+    have=$(echo "$version" | awk -F. '{ printf "%d", $1 * 1000 + $2 }')
+    want=$(echo "$oldest" | awk -F. '{ printf "%d", $1 * 1000 + $2 }')
+  fi
+  if [ "$have" -lt "$want" ] 2>/dev/null; then
+    warning "$name $version is no longer supported. Update your application to $name $oldest or newer."
+  fi
+}
+
 header "Resolving versions"
 info "$LANGUAGE $VERSION"
+warn_unsupported_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION"
 for i in "${!ADDITIONAL_LANGS[@]}"; do
   info "${ADDITIONAL_LANGS[$i]} ${ADDITIONAL_VERSIONS[$i]}"
+  warn_unsupported_version "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}"
 done
 
 # Detect and display package manager for Node.js builds (primary or secondary)
@@ -1495,7 +1514,7 @@ if [ "$USE_DHI" = "true" ]; then
       # DHI runtime available for Scala (build uses official sbtscala which includes sbt)
       success "Build uses official sbtscala image (includes sbt), runtime uses Docker Hardened Image"
       # Detect Java major version from system.properties
-      SCALA_JAVA_MAJOR="21"
+      SCALA_JAVA_MAJOR="25"
       if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
         DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_JAVA" ]; then
@@ -1503,14 +1522,12 @@ if [ "$USE_DHI" = "true" ]; then
         fi
       fi
       case "$SCALA_JAVA_MAJOR" in
-        8)  SCALA_JDK_TAG="8u442-b06" ;;
-        11) SCALA_JDK_TAG="11.0.26_4" ;;
-        17) SCALA_JDK_TAG="17.0.15_6" ;;
-        21) SCALA_JDK_TAG="21.0.6_7" ;;
-        *)  SCALA_JDK_TAG="21.0.6_7"; SCALA_JAVA_MAJOR="21" ;;
+        17|21|25) SCALA_JDK_TAG="$SCALA_JAVA_MAJOR" ;;
+        8|11) SCALA_JDK_TAG="17" ;;
+        *)  SCALA_JDK_TAG="25"; SCALA_JAVA_MAJOR="25" ;;
       esac
       # Detect sbt version from project/build.properties
-      SCALA_SBT_VERSION="1.12.0"
+      SCALA_SBT_VERSION="1.13.2"
       if [ -f "$EFFECTIVE_SOURCE_DIR/project/build.properties" ]; then
         DETECTED_SBT=$(grep -E "^sbt.version" "$EFFECTIVE_SOURCE_DIR/project/build.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_SBT" ]; then
@@ -1519,7 +1536,7 @@ if [ "$USE_DHI" = "true" ]; then
       fi
       # Build: sbtscala official image (needs sbt tools)
       # Runtime: DHI eclipse-temurin distroless JRE
-      BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${SCALA_JDK_TAG}_${SCALA_SBT_VERSION}_${VERSION}"
+      BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${SCALA_JDK_TAG}_${SCALA_SBT_VERSION%%.*}.x"
       RUNTIME_IMAGE="dhi.io/eclipse-temurin:${SCALA_JAVA_MAJOR}"
       ;;
     kotlin)
@@ -1543,7 +1560,7 @@ if [ "$USE_DHI" = "true" ]; then
       # DHI runtime available for Clojure (build uses official clojure image with lein)
       success "Build uses official clojure image (includes lein), runtime uses Docker Hardened Image"
       # Detect Java major version from system.properties
-      CLOJURE_JAVA_MAJOR="21"
+      CLOJURE_JAVA_MAJOR="25"
       if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
         DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_JAVA" ]; then
@@ -1562,8 +1579,8 @@ if [ "$USE_DHI" = "true" ]; then
       RUNTIME_IMAGE="elixir:${VERSION}-slim"
       ;;
     *)
-      BUILD_IMAGE="ubuntu:22.04"
-      RUNTIME_IMAGE="ubuntu:22.04"
+      BUILD_IMAGE="ubuntu:24.04"
+      RUNTIME_IMAGE="ubuntu:24.04"
       ;;
   esac
 else
@@ -1591,7 +1608,7 @@ else
       ;;
     go|golang)
       BUILD_IMAGE="golang:${VERSION}"
-      RUNTIME_IMAGE="debian:bookworm-slim"
+      RUNTIME_IMAGE="debian:trixie-slim"
       ;;
     rust)
       BUILD_IMAGE="rust:${VERSION}"
@@ -1616,7 +1633,7 @@ else
       ;;
     scala)
       # Detect Java major version from system.properties
-      SCALA_JAVA_MAJOR="21"
+      SCALA_JAVA_MAJOR="25"
       if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
         DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_JAVA" ]; then
@@ -1624,17 +1641,13 @@ else
           SCALA_JAVA_MAJOR=$(echo "$DETECTED_JAVA" | cut -d'.' -f1)
         fi
       fi
-      # Map Java major version to sbtscala image tag (uses specific JDK versions)
-      # sbtscala images use format: eclipse-temurin-{full_jdk_version}_{sbt}_{scala}
       case "$SCALA_JAVA_MAJOR" in
-        8)  SCALA_JDK_TAG="8u442-b06" ;;
-        11) SCALA_JDK_TAG="11.0.26_4" ;;
-        17) SCALA_JDK_TAG="17.0.15_6" ;;
-        21) SCALA_JDK_TAG="21.0.6_7" ;;
-        *)  SCALA_JDK_TAG="21.0.6_7"; SCALA_JAVA_MAJOR="21" ;;
+        17|21|25) SCALA_JDK_TAG="$SCALA_JAVA_MAJOR" ;;
+        8|11) SCALA_JDK_TAG="17" ;;
+        *)  SCALA_JDK_TAG="25"; SCALA_JAVA_MAJOR="25" ;;
       esac
       # Detect sbt version from project/build.properties
-      SCALA_SBT_VERSION="1.12.0"
+      SCALA_SBT_VERSION="1.13.2"
       if [ -f "$EFFECTIVE_SOURCE_DIR/project/build.properties" ]; then
         DETECTED_SBT=$(grep -E "^sbt.version" "$EFFECTIVE_SOURCE_DIR/project/build.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_SBT" ]; then
@@ -1642,13 +1655,12 @@ else
         fi
       fi
       # Use sbtscala image - sbt will auto-download correct version from build.properties
-      # Format: sbtscala/scala-sbt:eclipse-temurin-{jdk}_{sbt}_{scala}
-      BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${SCALA_JDK_TAG}_${SCALA_SBT_VERSION}_${VERSION}"
+      BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${SCALA_JDK_TAG}_${SCALA_SBT_VERSION%%.*}.x"
       RUNTIME_IMAGE="eclipse-temurin:${SCALA_JAVA_MAJOR}-jre"
       ;;
     clojure)
       # Detect Java major version from system.properties
-      CLOJURE_JAVA_MAJOR="21"
+      CLOJURE_JAVA_MAJOR="25"
       if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
         DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
         if [ -n "$DETECTED_JAVA" ]; then
@@ -1681,8 +1693,8 @@ else
       RUNTIME_IMAGE="elixir:${VERSION}-slim"
       ;;
     *)
-      BUILD_IMAGE="ubuntu:22.04"
-      RUNTIME_IMAGE="ubuntu:22.04"
+      BUILD_IMAGE="ubuntu:24.04"
+      RUNTIME_IMAGE="ubuntu:24.04"
       ;;
   esac
 fi

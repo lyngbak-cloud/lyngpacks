@@ -160,25 +160,25 @@ spec:
       default: ""
     # Language version overrides
     - name: node-version
-      description: "Node.js version override (default: 22.16.0)"
+      description: "Node.js version override (default: 26)"
       default: ""
     - name: python-version
       description: "Python version override (default: 3.13.4)"
       default: ""
     - name: go-version
-      description: "Go version override (default: 1.25.0)"
+      description: "Go version override (default: 1.27)"
       default: ""
     - name: ruby-version
-      description: "Ruby version override (default: 3.4.4)"
+      description: "Ruby version override (default: 3.4.13)"
       default: ""
     - name: rust-toolchain
-      description: "Rust toolchain override (default: 1.92.0)"
+      description: "Rust toolchain override (default: 1.100.1)"
       default: ""
     - name: deno-version
-      description: "Deno version override (default: 2.6.1)"
+      description: "Deno version override (default: 2.9.10)"
       default: ""
     - name: bun-version
-      description: "Bun version override (default: 1.3.4)"
+      description: "Bun version override (default: 1.5.0)"
       default: ""
     - name: php-version
       description: "PHP version override (default: 8.3.29)"
@@ -190,10 +190,10 @@ spec:
       description: ".NET version override (default: 8.0)"
       default: ""
     - name: elixir-version
-      description: "Elixir version override (default: 1.18.4)"
+      description: "Elixir version override (default: 1.20.5)"
       default: ""
     - name: scala-version
-      description: "Scala version override (default: 3.5.2)"
+      description: "Scala version override (default: 3.9.0)"
       default: ""
     - name: kotlin-version
       description: "Kotlin version override (default: 2.1.0)"

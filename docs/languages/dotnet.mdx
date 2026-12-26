@@ -18,10 +18,10 @@ Lyngpacks detects a .NET application when any of the following are present:
 | Source | Example |
 |--------|---------|
 | `global.json` (`sdk.version`) | `{"sdk": {"version": "8.0.100"}}` |
-| `*.csproj` (`TargetFramework`) | `<TargetFramework>net8.0</TargetFramework>` |
-| Default | `8.0` |
+| `*.csproj` (`TargetFramework`) | `<TargetFramework>net10.0</TargetFramework>` |
+| Default | `10.0` |
 
-The `TargetFramework` value has the `net` prefix stripped (e.g., `net8.0` becomes `8.0`).
+The `TargetFramework` value has the `net` prefix stripped (e.g., `net10.0` becomes `10.0`).
 
 ## Build Process
 
@@ -29,7 +29,7 @@ Lyngpacks generates a multi-stage Dockerfile using the official .NET SDK and ASP
 
 ```dockerfile
 # Build stage
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS builder
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS builder
 WORKDIR /build
 
 # .NET build optimizations
@@ -46,7 +46,7 @@ RUN dotnet restore \
     && dotnet publish --configuration Release --no-restore -p:PublishDir=bin/publish
 
 # Runtime stage
-FROM mcr.microsoft.com/dotnet/aspnet:8.0
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 COPY --from=builder --chown=1000:1000 /build /app
 ```

@@ -20,7 +20,7 @@ Go version is resolved in this order:
 | 1 | `GO_VERSION` env var | `GO_VERSION=1.23` |
 | 2 | `.go-version` file | `1.25.0` |
 | 3 | `go` directive in `go.mod` | `go 1.23` |
-| 4 | Default | `1.25.0` |
+| 4 | Default | `1.27` |
 
 ## Build Process
 
@@ -49,7 +49,7 @@ RUN go build -ldflags="-s -w" -o /build/myapp . \
     && rm -rf .git *.go go.mod go.sum vendor/
 
 # Runtime stage
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y ca-certificates
 WORKDIR /app
 COPY --from=builder /build /app
