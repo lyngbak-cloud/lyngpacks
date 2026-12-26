@@ -11,7 +11,7 @@ BUILDPACK_DIR=$(cd "$(dirname "$0")/.." && pwd)
 source "$BUILDPACK_DIR/lib/common.sh"
 
 # Detect language
-LANGUAGE=$(detect_language "$BUILD_DIR")
+LANGUAGE="${RELEASE_LANGUAGE:-$(detect_language "$BUILD_DIR")}"
 LANG_NORMALIZED=$(echo "$LANGUAGE" | tr '[:upper:]' '[:lower:]' | sed 's/ .*//; s/(.*//;')
 
 # Get version

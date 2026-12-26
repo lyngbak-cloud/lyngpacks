@@ -89,6 +89,12 @@ assert "builder stage untouched" '[ "$(sed -n 2p "$TMP/runtime.df")" = "COPY --f
 buildpack_insert_runtime_copies "$TMP/dhi.df" true nodejs:22
 assert "no runtime copies for DHI" '[ ! -e "$TMP/dhi.df" ]'
 
+mkdir -p "$TMP/nodepy"
+echo 'flask' > "$TMP/nodepy/requirements.txt"
+echo '{"scripts":{"start":"node index.js"}}' > "$TMP/nodepy/package.json"
+assert "release default process follows the chosen language" 'RELEASE_LANGUAGE=nodejs "$ROOT_DIR/bin/release" "$TMP/nodepy" 2>/dev/null | grep -q "web: npm start"'
+assert "release still detects on its own" '"$ROOT_DIR/bin/release" "$TMP/nodepy" 2>/dev/null | grep -q "web: python"'
+
 echo ""
 echo "Tests run: $TESTS_RUN, passed: $TESTS_PASSED, failed: $TESTS_FAILED"
 [ "$TESTS_FAILED" -eq 0 ]

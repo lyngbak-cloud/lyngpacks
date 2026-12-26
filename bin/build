@@ -1244,7 +1244,7 @@ fi
 
 # Fallback to language defaults from release script
 if [ -z "$WEB_PROCESS" ]; then
-  RELEASE_YAML=$(PROJECT_PATH="" "$BUILDPACK_DIR/bin/release" "$EFFECTIVE_SOURCE_DIR")
+  RELEASE_YAML=$(PROJECT_PATH="" RELEASE_LANGUAGE="$LANG_NORMALIZED" "$BUILDPACK_DIR/bin/release" "$EFFECTIVE_SOURCE_DIR")
   WEB_PROCESS=$(echo "$RELEASE_YAML" | grep "web:" | sed 's/.*web: //')
   PROCESS_SOURCE="(default)"
 fi
