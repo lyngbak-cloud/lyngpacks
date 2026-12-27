@@ -164,6 +164,9 @@ assert "previous version: empty for another language" '[ -z "$(python_previous_v
 assert "previous version: empty for a new app, no retry" '[ -z "$(python_previous_version r.io/app:1)" ] && [ "$(grep -c x "$TMP/docker-calls")" -eq 1 ]'
 : > "$TMP/docker-calls"; FAKE_ERROR='unexpected status from HEAD request to https://r.io/v2/app/manifests/latest: 503 Service Unavailable'
 assert "previous version: retries a registry outage" '[ -z "$(python_previous_version r.io/app:1)" ] && [ "$(grep -c x "$TMP/docker-calls")" -eq 3 ]'
+assert "previous version: warns when the lookup fails" 'python_previous_version r.io/app:1 2>&1 | grep -q "Cannot read"'
+FAKE_ERROR='ERROR: r.io/app:latest: not found'
+assert "previous version: no warning for a new app" '[ -z "$(python_previous_version r.io/app:1 2>&1)" ]'
 
 assert "declared: plain requirements is not" '! PYTHON_VERSION= python_version_declared "$TMP/pip"'
 project ranged pyproject.toml '[project]\nrequires-python = ">=3.11"\n'

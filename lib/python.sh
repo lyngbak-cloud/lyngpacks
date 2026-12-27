@@ -39,6 +39,7 @@ python_previous_version() {
     is_transient_registry_error "$log" || break
     [ "$attempt" -lt 3 ] && sleep 5
   done
+  grep -qiE 'not found|(manifest|name) unknown' "$log" || warning "Cannot read the Python version of the last build" >&2
   rm -f "$log"
 }
 
