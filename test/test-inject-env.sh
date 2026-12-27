@@ -57,8 +57,11 @@ trap 'rm -f "$DOCKERFILE"' EXIT
 # The shape that broke real builds: a compact-JSON BUILD_META whose
 # description holds an escaped quote, \n sequences and a dollar sign.
 export CUSTOM_TEST_META='{"commit": "0123abc", "description": "a \"quoted\" word — note\n\n$12"}'
+export PYTHON_PREVIOUS_VERSION="3.12"
 export CUSTOM_TEST_PLAIN='back \ slash "quote" $dollar'
 inject_custom_env_vars "$DOCKERFILE"
+
+assert "previous Python version stays out of the Dockerfile" '! grep -q PYTHON_PREVIOUS_VERSION "$DOCKERFILE"'
 
 meta_line=$(grep '^ENV CUSTOM_TEST_META=' "$DOCKERFILE" || true)
 plain_line=$(grep '^ENV CUSTOM_TEST_PLAIN=' "$DOCKERFILE" || true)
