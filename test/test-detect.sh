@@ -376,6 +376,13 @@ run_tests() {
   test_version_exact "PHP open minimum stays in its major" "php" "8.4" "composer.json" '{"require":{"php":">=8.2"}}'
   test_version_exact "PHP explicit upper bound may cross a major" "php" "9.0" "composer.json" '{"require":{"php":">=8.2 <10"}}'
   test_version_exact "Python open minimum below every line picks the lowest major that has one" "python" "3.13" "pyproject.toml" '[project]\nrequires-python = ">=2.7"\n'
+  export PYTHON_PREVIOUS_VERSION="3.12"
+  test_version_exact "Python without a version keeps the last build's line" "python" "3.12" "requirements.txt" 'flask\n'
+  test_version_exact "Python range keeps the last build's line" "python" "3.12" "pyproject.toml" '[project]\nrequires-python = ">=3.11"\n'
+  test_version_exact "Python uv.lock range keeps the last build's line" "python" "3.12" "uv.lock" 'requires-python = ">=3.11"\n'
+  test_version_exact "Python range that excludes the last build's line moves on" "python" "3.13" "pyproject.toml" '[project]\nrequires-python = ">=3.13"\n'
+  test_version_exact "Python explicit version beats the last build's line" "python" "3.13" ".python-version" '3.13\n'
+  unset PYTHON_PREVIOUS_VERSION
   test_version_exact "Ruby exact version stays exact" "ruby" "3.3.5" "Gemfile" 'ruby "3.3.5"\n'
 
   export LYNGPACKS_VERSIONS_FILE="$TEST_DIR/missing.json"

@@ -149,9 +149,9 @@ Lyngpacks normalizes version constraints found in project files to Docker-compat
 
 ### Ranges resolve to the newest supported line
 
-For Node.js, Python, Ruby and PHP, a version range resolves to the newest supported release line that satisfies it. The supported lines ship with Lyngpacks in `lib/versions.json`: active LTS lines for Node.js, and lines that are still maintained and at least 180 days old for Python, Ruby and PHP. The image tag for a line always points at its latest patch release.
+For Node.js, Python, Ruby and PHP, a version range resolves to the newest supported release line that satisfies it. The supported lines ship with Lyngpacks in `lib/versions.json`: active LTS lines for Node.js, and lines that are still maintained and at least 180 days old for Python, Ruby and PHP. Python `3.15` is listed ahead of that age. The image tag for a line always points at its latest patch release.
 
-With Node.js lines `22`, `24` and `26`, Python lines `3.11` to `3.14`, Ruby lines `3.3`, `3.4` and `4.0`, and PHP lines `8.3` to `8.5`:
+With Node.js lines `22`, `24` and `26`, Python lines `3.11` to `3.15`, Ruby lines `3.3`, `3.4` and `4.0`, and PHP lines `8.3` to `8.5`:
 
 ```text
 >=18             ->  26     (package.json engines.node)
@@ -162,10 +162,11 @@ With Node.js lines `22`, `24` and `26`, Python lines `3.11` to `3.14`, Ruby line
 ^8.1             ->  8.5    (composer.json require.php)
 ```
 
-Two rules keep a range from moving an app onto a new major version by surprise:
+These rules keep a range from moving an app onto a new version by surprise:
 
 - A range with only a lower bound, such as `>= 3.2` or `>=8.3`, stays within one major version: `>= 3.2` resolves to `3.4`, not `4.0`. Node.js is the exception, because each Node.js line is a major version.
 - For Ruby, when the `Gemfile` gives a range and `Gemfile.lock` records a `RUBY VERSION` inside it, that release line is used.
+- For Python, an app that was built before stays on its last release line while the range allows it.
 
 An exact version such as `22.11.0` is never changed. To keep a specific line, pin it in `.node-version`, `.python-version`, `.ruby-version` or `.php-version`.
 

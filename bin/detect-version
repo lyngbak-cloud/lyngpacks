@@ -329,6 +329,20 @@ detect_ruby_version() {
   return 0
 }
 
+resolve_python_constraint() {
+  local constraint="$1" group
+  if [ -n "$PYTHON_PREVIOUS_VERSION" ] && echo "$constraint" | grep -qE '[<>^~|*,]'; then
+    while IFS= read -r group; do
+      [ -n "$group" ] || continue
+      if line_satisfies "python" "$PYTHON_PREVIOUS_VERSION" "$group"; then
+        echo "$PYTHON_PREVIOUS_VERSION"
+        return 0
+      fi
+    done <<< "$(echo "$constraint" | tr '|' '\n')"
+  fi
+  normalize_version_constraint "$constraint" "python"
+}
+
 # Detect Python version
 detect_python_version() {
   local version=""
@@ -365,7 +379,7 @@ detect_python_version() {
 
     if [ -n "$version" ]; then
       # Normalize version constraint (e.g., ">=3.13" -> "3.13")
-      version=$(normalize_version_constraint "$version" "python")
+      version=$(resolve_python_constraint "$version")
       echo "$version"
       return 0
     fi
@@ -379,7 +393,7 @@ detect_python_version() {
       tr -d '[:space:]')
 
     if [ -n "$version" ]; then
-      version=$(normalize_version_constraint "$version" "python")
+      version=$(resolve_python_constraint "$version")
       echo "$version"
       return 0
     fi
@@ -390,15 +404,14 @@ detect_python_version() {
       tr -d '[:space:]')
 
     if [ -n "$version" ]; then
-      version=$(normalize_version_constraint "$version" "python")
+      version=$(resolve_python_constraint "$version")
       echo "$version"
       return 0
     fi
   fi
 
   # Default version if nothing specified
-  # Use 3.12 for better package compatibility (many packages don't support 3.13 yet)
-  echo "3.15"
+  echo "${PYTHON_PREVIOUS_VERSION:-3.15}"
   return 0
 }
 
