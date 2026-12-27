@@ -119,7 +119,7 @@ KNOWN_BUILDER_VARS=(
   "RESULT_FILE" "CUSTOM_DATA" "BUILD_META" "USE_DHI" "DEBUG" "CACHE_KEY" "NO_CACHE" "CACHE_MODE" "CACHE_FROM" "BUILDPACKS" "PUSH_IMAGE" "TAG_LATEST"
   "REGISTRY_MIRROR" "BUILDKIT_HOST" "BUILDKIT_IMAGE" "BUILDPACK_DIR" "LYNGPACKS_VERSION" "MIGETPACKS_VERSION"
   "USE_CACHE_MOUNTS" "BUILD_CACHE_DIR" "BUILDKIT_MAX_USED_SPACE" "DHI_MIRROR" "BUILDX_NO_DEFAULT_ATTESTATIONS" "POST_BUILD_RESULT_LOG" "REGION"
-  "NODE_VERSION" "PYTHON_VERSION" "PYTHON_PREVIOUS_VERSION" "GO_VERSION" "RUBY_VERSION" "RUSTUP_TOOLCHAIN" "DENO_VERSION" "BUN_VERSION"
+  "NODE_VERSION" "PYTHON_VERSION" "GO_VERSION" "RUBY_VERSION" "RUSTUP_TOOLCHAIN" "DENO_VERSION" "BUN_VERSION"
   "PHP_VERSION" "JAVA_VERSION" "DOTNET_VERSION" "ELIXIR_VERSION" "SCALA_VERSION" "KOTLIN_VERSION"
   "KUBERNETES_.*" "[A-Z0-9_]+_SERVICE_HOST" "[A-Z0-9_]+_SERVICE_PORT(_[A-Z0-9_]+)?" "[A-Z0-9_]+_PORT_[0-9]+_(TCP|UDP|SCTP)(_[A-Z]+)?"
   # Go vars
@@ -1148,6 +1148,11 @@ SECONDARY_LANG=""
 SECONDARY_VERSION=""
 SECONDARY_IMAGE=""
 
+PREVIOUS_IMAGE_CONFIG=""
+if [ "$PUSH_IMAGE" != "false" ] && { [ "$TAG_LATEST" = "true" ] || [[ "$OUTPUT_IMAGE" == *":latest" ]]; }; then
+  load_previous_image "$OUTPUT_IMAGE"
+fi
+
 # Arrays for all additional buildpacks
 declare -a ADDITIONAL_LANGS=()
 declare -a ADDITIONAL_VERSIONS=()
@@ -1157,7 +1162,7 @@ if [ ${#ADDITIONAL_BUILDPACKS[@]} -gt 0 ]; then
   # Use explicit BUILDPACKS - no auto-detection
   for bp in "${ADDITIONAL_BUILDPACKS[@]}"; do
     bp_normalized=$(echo "$bp" | tr '[:upper:]' '[:lower:]' | sed 's/node.js/nodejs/; s/ *(.*//; s/ *$//')
-    bp_version=$(LANGUAGE="$bp_normalized" "$BUILDPACK_DIR/bin/detect-version" "$EFFECTIVE_SOURCE_DIR" 2>/dev/null || echo "latest")
+    bp_version=$(detect_app_version "$bp_normalized" "$EFFECTIVE_SOURCE_DIR" 2>/dev/null || echo "latest")
     ADDITIONAL_LANGS+=("$bp_normalized")
     ADDITIONAL_VERSIONS+=("$bp_version")
     # Determine image based on language
@@ -1183,7 +1188,7 @@ else
     if [ -f "$EFFECTIVE_SOURCE_DIR/package.json" ] || \
        { [ "$LANG_NORMALIZED" = "ruby" ] && grep -qE '^    (execjs|webpacker) \(' "$EFFECTIVE_SOURCE_DIR/Gemfile.lock" 2>/dev/null; }; then
       SECONDARY_LANG="nodejs"
-      SECONDARY_VERSION=$(LANGUAGE=nodejs "$BUILDPACK_DIR/bin/detect-version" "$EFFECTIVE_SOURCE_DIR")
+      SECONDARY_VERSION=$(detect_app_version nodejs "$EFFECTIVE_SOURCE_DIR")
       SECONDARY_IMAGE="node:${SECONDARY_VERSION}"
       ADDITIONAL_LANGS+=("nodejs")
       ADDITIONAL_VERSIONS+=("$SECONDARY_VERSION")
@@ -1192,14 +1197,8 @@ else
   fi
 fi
 
-PYTHON_PREVIOUS_VERSION=""
-if [ "$LANG_NORMALIZED" = "python" ] && [ "$TAG_LATEST" = "true" ] && [ "$PUSH_IMAGE" != "false" ]; then
-  PYTHON_PREVIOUS_VERSION=$(python_previous_version "$OUTPUT_IMAGE")
-fi
-export PYTHON_PREVIOUS_VERSION
-
 # Get version for building with official image
-VERSION=$(LANGUAGE="$LANG_NORMALIZED" "$BUILDPACK_DIR/bin/detect-version" "$EFFECTIVE_SOURCE_DIR")
+VERSION=$(detect_app_version "$LANG_NORMALIZED" "$EFFECTIVE_SOURCE_DIR")
 
 # Show detected buildpacks
 if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ]; then
@@ -1234,17 +1233,11 @@ warn_unsupported_version() {
 header "Resolving versions"
 info "$LANGUAGE $VERSION"
 warn_unsupported_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION"
-if [ "$LANG_NORMALIZED" = "python" ] && ! python_version_declared "$EFFECTIVE_SOURCE_DIR"; then
-  if [ -n "$PYTHON_PREVIOUS_VERSION" ]; then
-    warning "No Python version was specified. Using the same version as the last build: $VERSION"
-  else
-    warning "No Python version was specified. Using the default: $VERSION"
-  fi
-  info "Add a .python-version file containing $VERSION, or the version your dependencies support."
-fi
+warn_undeclared_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION" "$EFFECTIVE_SOURCE_DIR"
 for i in "${!ADDITIONAL_LANGS[@]}"; do
   info "${ADDITIONAL_LANGS[$i]} ${ADDITIONAL_VERSIONS[$i]}"
   warn_unsupported_version "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}"
+  warn_undeclared_version "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}" "$EFFECTIVE_SOURCE_DIR"
 done
 
 # Detect and display package manager for Node.js builds (primary or secondary)
@@ -2359,6 +2352,10 @@ fi
 
 ensure_build_meta_json "$LANG_NORMALIZED"
 build_meta_label_flags "$BUILD_META_JSON"
+add_version_label "$LANG_NORMALIZED" "$VERSION"
+for i in "${!ADDITIONAL_LANGS[@]}"; do
+  add_version_label "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}"
+done
 stage_build_json "$RUNTIME_DOCKERFILE" "$BUILD_DIR/miget-meta" "$BUILD_META_JSON"
 build_latest_tag_flag "$OUTPUT_IMAGE"
 buildx_with_retry "$BUILD_OUTPUT" --progress=plain --network=host --platform "$DOCKER_PLATFORM" $ATTESTATION_FLAGS $CACHE_FLAGS "${SSH_FLAGS[@]}" "${BUILD_ARGS[@]}" "${BUILD_LABEL_FLAGS[@]}" "${BUILD_META_CONTEXT_FLAGS[@]}" -f "$RUNTIME_DOCKERFILE" -t "$OUTPUT_IMAGE" $LATEST_TAG_FLAG $BUILD_OUTPUT_FLAG "$EFFECTIVE_SOURCE_DIR"

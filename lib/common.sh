@@ -249,3 +249,113 @@ stage_build_json() {
   } >> "$dockerfile"
   return 0
 }
+
+version_language() {
+  case "$1" in
+    node) echo nodejs ;;
+    golang) echo go ;;
+    .net|csharp) echo dotnet ;;
+    maven|gradle) echo java ;;
+    *) echo "$1" ;;
+  esac
+}
+
+load_previous_image() {
+  local image="$1" log attempt
+  PREVIOUS_IMAGE_CONFIG=""
+  case "${image##*/}" in *:*) image="${image%:*}" ;; esac
+  log=$(mktemp)
+  for attempt in 1 2 3; do
+    if PREVIOUS_IMAGE_CONFIG=$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Image}}' 2>"$log" \
+        | jq -c --arg platform "$DOCKER_PLATFORM" '(.[$platform] // .) | .config // {}' 2>/dev/null); then
+      rm -f "$log"
+      return 0
+    fi
+    PREVIOUS_IMAGE_CONFIG=""
+    is_transient_registry_error "$log" || break
+    [ "$attempt" -lt 3 ] && sleep 5
+  done
+  grep -qiE 'not found|(manifest|name) unknown' "$log" || warning "Cannot read the last build's image. Undeclared versions use the current defaults."
+  rm -f "$log"
+}
+
+previous_version() {
+  local lang version env_name builder
+  lang=$(version_language "$1")
+  [ -n "$PREVIOUS_IMAGE_CONFIG" ] || return 0
+
+  version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg label "com.miget.version.$lang" '.Labels[$label] // empty')
+  if [ -n "$version" ]; then
+    echo "$version"
+    return 0
+  fi
+
+  case "$lang" in
+    nodejs) env_name=NODE_VERSION ;;
+    python|ruby|php|java|dotnet) env_name="$(echo "$lang" | tr '[:lower:]' '[:upper:]')_VERSION" ;;
+    *) env_name="" ;;
+  esac
+  if [ -n "$env_name" ]; then
+    version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg name "$env_name=" '.Env // [] | map(select(startswith($name)))[0] // "" | ltrimstr($name)')
+    case "$lang" in
+      nodejs|java) version=$(echo "$version" | sed -nE 's/^[^0-9]*([0-9]+).*/\1/p') ;;
+      *) version=$(echo "$version" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p') ;;
+    esac
+    if [ -n "$version" ]; then
+      echo "$version"
+      return 0
+    fi
+  fi
+
+  builder=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r '.Labels["com.miget.builder.version"] // empty')
+  [[ "$builder" =~ ^0\.0\.([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -lt 331 ] || return 0
+  case "$lang" in
+    nodejs) echo "22" ;;
+    go) echo "1.25" ;;
+    java) echo "21" ;;
+    dotnet) echo "8.0" ;;
+    rust) echo "1.92.0" ;;
+    elixir) echo "1.18.4" ;;
+    scala) echo "3.5.2" ;;
+    deno) echo "2.6.1" ;;
+    bun) echo "1.3.4" ;;
+  esac
+}
+
+detect_app_version() {
+  local lang="$1" dir="$2"
+  PREVIOUS_VERSION="$(previous_version "$lang")" LANGUAGE="$lang" "$BUILDPACK_DIR/bin/detect-version" "$dir"
+}
+
+app_version_declared() {
+  [ "$(PREVIOUS_VERSION=undeclared LANGUAGE="$1" "$BUILDPACK_DIR/bin/detect-version" "$2" 2>/dev/null)" != "undeclared" ]
+}
+
+warn_undeclared_version() {
+  local lang="$1" name="$2" version="$3" dir="$4" hint
+  app_version_declared "$lang" "$dir" && return 0
+  if [ -n "$(previous_version "$lang")" ]; then
+    warning "No $name version was specified. Using the same version as the last build: $version"
+  else
+    warning "No $name version was specified. Using the default: $version"
+  fi
+  case "$(version_language "$lang")" in
+    nodejs) hint="Set engines.node in package.json" ;;
+    python) hint="Add a .python-version file" ;;
+    ruby) hint="Set the ruby version in your Gemfile and run 'bundle update --ruby'" ;;
+    php) hint="Set require.php in composer.json" ;;
+    go) hint="Add a go line to go.mod" ;;
+    rust) hint="Add a rust-toolchain.toml file" ;;
+    java|kotlin|scala|clojure) hint="Set java.runtime.version in system.properties" ;;
+    dotnet) hint="Set TargetFramework in your project file" ;;
+    elixir) hint="Add a .elixir-version file" ;;
+    bun) hint="Add a .bun-version file" ;;
+    *) return 0 ;;
+  esac
+  info "$hint to choose the version your dependencies support."
+}
+
+add_version_label() {
+  [ -n "$2" ] && BUILD_LABEL_FLAGS+=(--label "com.miget.version.$(version_language "$1")=$2")
+  return 0
+}

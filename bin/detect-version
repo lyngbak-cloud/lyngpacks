@@ -228,7 +228,7 @@ detect_node_version() {
 
   # Default version if nothing specified
   if [ -z "$version" ]; then
-    echo "26"
+    echo "${PREVIOUS_VERSION:-26}"
     return 0
   fi
 
@@ -271,7 +271,7 @@ detect_bun_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.5.0"
+  echo "${PREVIOUS_VERSION:-1.5.0}"
   return 0
 }
 
@@ -304,7 +304,7 @@ detect_ruby_version() {
 
   # Default version if nothing specified
   if [ -z "$version" ]; then
-    echo "3.4.13"
+    echo "${PREVIOUS_VERSION:-3.4.13}"
     return 0
   fi
 
@@ -331,11 +331,11 @@ detect_ruby_version() {
 
 resolve_python_constraint() {
   local constraint="$1" group
-  if [ -n "$PYTHON_PREVIOUS_VERSION" ] && echo "$constraint" | grep -qE '[<>^~|*,]'; then
+  if [[ "$PREVIOUS_VERSION" == [0-9]* ]] && echo "$constraint" | grep -qE '[<>^~|*,]'; then
     while IFS= read -r group; do
       [ -n "$group" ] || continue
-      if line_satisfies "python" "$PYTHON_PREVIOUS_VERSION" "$group"; then
-        echo "$PYTHON_PREVIOUS_VERSION"
+      if line_satisfies "python" "$PREVIOUS_VERSION" "$group"; then
+        echo "$PREVIOUS_VERSION"
         return 0
       fi
     done <<< "$(echo "$constraint" | tr '|' '\n')"
@@ -411,7 +411,7 @@ detect_python_version() {
   fi
 
   # Default version if nothing specified
-  echo "${PYTHON_PREVIOUS_VERSION:-3.15}"
+  echo "${PREVIOUS_VERSION:-3.15}"
   return 0
 }
 
@@ -445,7 +445,7 @@ detect_go_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.27"
+  echo "${PREVIOUS_VERSION:-1.27}"
   return 0
 }
 
@@ -482,7 +482,7 @@ detect_php_version() {
   fi
 
   # Default version if nothing specified
-  echo "8.5"
+  echo "${PREVIOUS_VERSION:-8.5}"
   return 0
 }
 
@@ -530,7 +530,7 @@ detect_java_version() {
   fi
 
   # Default version if nothing specified
-  echo "25"
+  echo "${PREVIOUS_VERSION:-25}"
   return 0
 }
 
@@ -587,7 +587,7 @@ detect_dotnet_version() {
   fi
 
   # Default version if nothing specified
-  echo "10.0"
+  echo "${PREVIOUS_VERSION:-10.0}"
   return 0
 }
 
@@ -619,7 +619,7 @@ detect_rust_version() {
     fi
   fi
 
-  echo "1.100.1"
+  echo "${PREVIOUS_VERSION:-1.100.1}"
   return 0
 }
 
@@ -653,7 +653,7 @@ detect_elixir_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.20.5"
+  echo "${PREVIOUS_VERSION:-1.20.5}"
   return 0
 }
 
@@ -734,7 +734,7 @@ detect_scala_version() {
   fi
 
   # Default to Scala 3 (latest stable)
-  echo "3.9.0"
+  echo "${PREVIOUS_VERSION:-3.9.0}"
   return 0
 }
 
@@ -803,7 +803,7 @@ detect_deno_version() {
   fi
 
   # Default version
-  echo "2.9.10"
+  echo "${PREVIOUS_VERSION:-2.9.10}"
   return 0
 }
 
@@ -851,7 +851,7 @@ detect_clojure_version() {
   fi
 
   # Default version
-  echo "1.11.1"
+  echo "${PREVIOUS_VERSION:-1.11.1}"
   return 0
 }
 
@@ -926,7 +926,7 @@ detect_kotlin_version() {
   fi
 
   # Default version
-  echo "2.1.0"
+  echo "${PREVIOUS_VERSION:-2.1.0}"
   return 0
 }
 

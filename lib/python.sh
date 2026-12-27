@@ -16,33 +16,6 @@ python_get_images() {
   fi
 }
 
-python_version_declared() {
-  local build_dir="$1"
-  [ -n "$PYTHON_VERSION" ] && return 0
-  [ -f "$build_dir/runtime.txt" ] && return 0
-  grep -qE '^[^#]*[0-9]' "$build_dir/.python-version" 2>/dev/null && return 0
-  grep -qE '^requires-python[[:space:]]*=' "$build_dir/uv.lock" 2>/dev/null && return 0
-  grep -qE '^(requires-python|python)[[:space:]]*=' "$build_dir/pyproject.toml" 2>/dev/null
-}
-
-python_previous_version() {
-  local image="$1" log config attempt
-  case "${image##*/}" in *:*) image="${image%:*}" ;; esac
-  log=$(mktemp)
-  for attempt in 1 2 3; do
-    if config=$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Image}}' 2>"$log"); then
-      rm -f "$log"
-      echo "$config" | jq -r --arg platform "$DOCKER_PLATFORM" '(.[$platform] // .) | .config.Env // [] | .[]' 2>/dev/null \
-        | sed -nE 's/^PYTHON_VERSION=([0-9]+\.[0-9]+).*/\1/p' | head -1
-      return 0
-    fi
-    is_transient_registry_error "$log" || break
-    [ "$attempt" -lt 3 ] && sleep 5
-  done
-  grep -qiE 'not found|(manifest|name) unknown' "$log" || warning "Cannot read the Python version of the last build" >&2
-  rm -f "$log"
-}
-
 # Detect which runtime libraries are needed based on requirements
 # Sets: PYTHON_APT_PACKAGES
 python_detect_dependencies() {
