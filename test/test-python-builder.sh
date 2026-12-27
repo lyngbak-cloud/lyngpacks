@@ -149,6 +149,28 @@ project none app.py 'print(1)\n'
 F=$(generate none true)
 assert "no manifest: no install step" '[ "$(instructions "$F" | grep -c "^RUN ")" -eq 3 ]'
 
+DOCKER_PLATFORM=linux/amd64
+sleep() { :; }
+docker() { echo "$*" > "$TMP/docker-args"; echo x >> "$TMP/docker-calls"; [ -z "$FAKE_ERROR" ] || { echo "$FAKE_ERROR" >&2; return 1; }; echo "$FAKE_IMAGE"; }
+
+FAKE_IMAGE='{"config":{"Env":["LANG=C.UTF-8","PYTHON_VERSION=3.12.8"]}}'
+assert "previous version: single platform image" '[ "$(python_previous_version localhost:5000/ns/app:1-abc)" = 3.12 ]'
+assert "previous version: reads the latest tag" 'grep -q "inspect localhost:5000/ns/app:latest " "$TMP/docker-args"'
+FAKE_IMAGE='{"linux/amd64":{"config":{"Env":["PYTHON_VERSION=3.14.1"]}},"unknown/unknown":{}}'
+assert "previous version: image index" '[ "$(python_previous_version r.io/app:1)" = 3.14 ]'
+FAKE_IMAGE='{"config":{"Env":["NODE_VERSION=22.1.0"]}}'
+assert "previous version: empty for another language" '[ -z "$(python_previous_version r.io/app:1)" ]'
+: > "$TMP/docker-calls"; FAKE_ERROR='ERROR: r.io/app:latest: not found'
+assert "previous version: empty for a new app, no retry" '[ -z "$(python_previous_version r.io/app:1)" ] && [ "$(grep -c x "$TMP/docker-calls")" -eq 1 ]'
+: > "$TMP/docker-calls"; FAKE_ERROR='unexpected status from HEAD request to https://r.io/v2/app/manifests/latest: 503 Service Unavailable'
+assert "previous version: retries a registry outage" '[ -z "$(python_previous_version r.io/app:1)" ] && [ "$(grep -c x "$TMP/docker-calls")" -eq 3 ]'
+
+assert "declared: plain requirements is not" '! PYTHON_VERSION= python_version_declared "$TMP/pip"'
+project ranged pyproject.toml '[project]\nrequires-python = ">=3.11"\n'
+assert "declared: requires-python is" 'PYTHON_VERSION= python_version_declared "$TMP/ranged"'
+project pinned .python-version '3.12\n'
+assert "declared: .python-version is" 'PYTHON_VERSION= python_version_declared "$TMP/pinned"'
+
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
 [ "$TESTS_FAILED" -eq 0 ]

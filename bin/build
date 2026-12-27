@@ -1192,6 +1192,12 @@ else
   fi
 fi
 
+PYTHON_PREVIOUS_VERSION=""
+if [ "$LANG_NORMALIZED" = "python" ] && [ "$TAG_LATEST" = "true" ] && [ "$PUSH_IMAGE" != "false" ]; then
+  PYTHON_PREVIOUS_VERSION=$(python_previous_version "$OUTPUT_IMAGE")
+fi
+export PYTHON_PREVIOUS_VERSION
+
 # Get version for building with official image
 VERSION=$(LANGUAGE="$LANG_NORMALIZED" "$BUILDPACK_DIR/bin/detect-version" "$EFFECTIVE_SOURCE_DIR")
 
@@ -1228,6 +1234,14 @@ warn_unsupported_version() {
 header "Resolving versions"
 info "$LANGUAGE $VERSION"
 warn_unsupported_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION"
+if [ "$LANG_NORMALIZED" = "python" ] && ! python_version_declared "$EFFECTIVE_SOURCE_DIR"; then
+  if [ -n "$PYTHON_PREVIOUS_VERSION" ]; then
+    warning "No Python version was specified. Using the same version as the last build: $VERSION"
+  else
+    warning "No Python version was specified. Using the default: $VERSION"
+  fi
+  info "Add a .python-version file containing $VERSION, or the version your dependencies support."
+fi
 for i in "${!ADDITIONAL_LANGS[@]}"; do
   info "${ADDITIONAL_LANGS[$i]} ${ADDITIONAL_VERSIONS[$i]}"
   warn_unsupported_version "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}"

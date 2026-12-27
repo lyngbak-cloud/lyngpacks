@@ -42,10 +42,11 @@ lines_for() {
 }
 
 SOAKED='.releaseDate <= $cutoff'
+PYTHON_LISTED=$(jq -c '.python.lines' "$ROOT_DIR/lib/versions.json")
 NODE_LTS='((.lts | type) == "string") and .lts <= $today'
 
 node_lines=$(lines_for nodejs "$NODE_LTS" 'library/node:%s' 'library/node:%s-slim')
-python_lines=$(lines_for python "$SOAKED" 'library/python:%s' 'library/python:%s-slim')
+python_lines=$(lines_for python "(${SOAKED}) or (.cycle | IN(${PYTHON_LISTED}[]))" 'library/python:%s' 'library/python:%s-slim')
 ruby_lines=$(lines_for ruby "$SOAKED" 'library/ruby:%s' 'library/ruby:%s-slim')
 php_lines=$(lines_for php "$SOAKED" 'dunglas/frankenphp:php%s' 'dunglas/frankenphp:builder-php%s')
 
