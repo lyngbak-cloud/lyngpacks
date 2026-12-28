@@ -142,6 +142,8 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `ELIXIR_VERSION` env var | `ELIXIR_VERSION=1.17.0` |
 | 2 | `.elixir-version` file | `1.17.0` |
 | 3 | `.tool-versions` (asdf) | `elixir 1.17.0` |
+| 4 | `elixir_buildpack.config` | `elixir_version=1.17.0` |
+| 5 | `mix.exs` requirement | `elixir: "~> 1.17"` |
 | - | Default | `1.20.5` |
 
 ## Version Normalization

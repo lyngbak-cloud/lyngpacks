@@ -303,7 +303,8 @@ case "$LANG_NORMALIZED" in
     fi
     ;;
   elixir)
-    DEFAULT_WEB_PROCESS="mix phx.server"
+    source "$BUILDPACK_DIR/lib/elixir.sh"
+    DEFAULT_WEB_PROCESS=$(elixir_start_command "$BUILD_DIR")
     ;;
   *)
     DEFAULT_WEB_PROCESS="./start.sh"
