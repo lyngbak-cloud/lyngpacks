@@ -344,10 +344,10 @@ app_version_declared() {
 warn_undeclared_version() {
   local lang="$1" name="$2" version="$3" dir="$4" hint
   app_version_declared "$lang" "$dir" && return 0
-  if [ -n "$(previous_version "$lang")" ]; then
+  if [ "$(previous_version "$lang")" = "$version" ]; then
     warning "No $name version was specified. Using the same version as the last build: $version"
   else
-    warning "No $name version was specified. Using the default: $version"
+    warning "No $name version was specified. Using $version"
   fi
   case "$(version_language "$lang")" in
     nodejs) hint="Set engines.node in package.json" ;;
