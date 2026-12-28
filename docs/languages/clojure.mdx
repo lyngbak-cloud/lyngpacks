@@ -35,7 +35,10 @@ The JDK version used for compilation and runtime is read from:
 
 | Source | Example |
 |--------|---------|
+| `JAVA_VERSION` | `21` |
+| `.java-version` | `21` |
 | `system.properties` | `java.runtime.version=21` |
+| Last build | The JDK of the app's `latest` image |
 | Default | `25` |
 
 ## Build Process
@@ -90,6 +93,8 @@ If `:uberjar-name` is specified, Lyngpacks uses it when configuring the run comm
 | `LEIN_INCLUDE_IN_SLUG` | Set to `true` to keep Leiningen, the Maven repository and the sources in the image |
 | `BUILD_COMMAND` | Full command to run instead of `lein <task>` |
 
+An executable `bin/build` runs instead of `lein`, as on Heroku. The Clojure CLI is installed when the script calls `clojure` or `clj`.
+
 When a `Procfile` process or `RUN_COMMAND` runs `lein` (for example `lein with-profile production trampoline run`), Lyngpacks keeps Leiningen, the Maven repository and the sources in the image, as Heroku does. Without `:uberjar-name` the build task is then `with-profile production compile :all`.
 
 ## Run Command
@@ -114,9 +119,11 @@ The following environment variables are set for production:
 | Variable | Value |
 |----------|-------|
 | `JAVA_OPTS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0 -Dclojure.main.report=stderr` |
-| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8` |
+| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0` |
 | `LEIN_NO_DEV` | `yes` |
 | `RING_ENV` | `production` |
+
+The JVM reads `JAVA_TOOL_OPTIONS` on its own, so the heap may use 60% of the container memory. Options on the command line, such as `-Xmx` or `$JAVA_OPTS`, take precedence. Setting `JAVA_TOOL_OPTIONS` yourself replaces the default.
 
 ## Caching
 
@@ -161,7 +168,7 @@ Clojure uses a hybrid approach: the official Clojure build image (which includes
 
 - The build image is always the official Clojure image (DHI does not provide Clojure/Leiningen images).
 - Only the runtime stage uses DHI distroless Eclipse Temurin JRE.
-- Java version is read from `system.properties` (default: 25).
+- The JDK is chosen as described in Java Version (default: 25).
 - Runtime images are distroless (no shell).
 - Processes that run `lein` need the non-DHI runtime.
 

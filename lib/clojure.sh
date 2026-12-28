@@ -89,6 +89,9 @@ clojure_generate_builder() {
   esac
 
   local build_run="lein ${build_task}"
+  if [ -z "$build_command" ] && [ -x "$build_dir/bin/build" ]; then
+    build_command="bin/build"
+  fi
   if [ -n "$build_command" ]; then
     build_run="${build_command}"
   fi
@@ -112,6 +115,13 @@ clojure_generate_builder() {
 ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
 ENV LEIN_ROOT=1
 EOF
+
+  if [ "$build_run" = "bin/build" ] && grep -qE '(^|[^[:alnum:]_./-])(clj|clojure)([[:space:]]|$)' "$build_dir/bin/build"; then
+    cat >> "$dockerfile" <<'EOF'
+RUN curl -fsSL --retry 3 -o /tmp/clojure-install.sh https://download.clojure.org/install/linux-install-1.12.6.1673.sh \
+    && bash /tmp/clojure-install.sh && rm /tmp/clojure-install.sh
+EOF
+  fi
 
   # Copy project.clj first for layer caching
   cat >> "$dockerfile" <<EOF

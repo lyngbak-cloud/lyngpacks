@@ -103,6 +103,7 @@ EOF
 
   if [ "$build_tool" = "maven" ]; then
     local mvn_cmd="mvn"
+    local settings=""
     local mount=""
     if [ "$USE_CACHE_MOUNTS" = "true" ]; then
       mount="--mount=type=cache,id=${maven_id},target=/root/.m2/repository,sharing=shared \\
@@ -137,16 +138,24 @@ EOF
     [ -d "$build_dir/.mvn" ] && echo "COPY .mvn/ .mvn/" >> "$dockerfile"
     echo "COPY --parents --exclude=**/target --exclude=**/node_modules **/pom.xml ./" >> "$dockerfile"
 
+    if [ -n "$MAVEN_SETTINGS_PATH" ]; then
+      settings=" -s ${MAVEN_SETTINGS_PATH}"
+      echo "COPY --parents [\"${MAVEN_SETTINGS_PATH#./}\", \"./\"]" >> "$dockerfile"
+    elif [ -n "$MAVEN_SETTINGS_URL" ]; then
+      settings=" -s /tmp/settings.xml"
+      echo 'RUN curl -fsSL --retry 3 -o /tmp/settings.xml "$MAVEN_SETTINGS_URL"' >> "$dockerfile"
+    fi
+
     cat >> "$dockerfile" <<EOF
 
 # Download dependencies (cached if pom.xml unchanged)
-RUN ${mount}${mvn_cmd} dependency:go-offline -B -DexcludeReactor=true || true
+RUN ${mount}${mvn_cmd}${settings} dependency:go-offline -B -DexcludeReactor=true || true
 
 # Copy rest of source code
 COPY . .
 
 # Build and cleanup source files
-RUN ${mount}${build_command:-${mvn_cmd} package -DskipTests -B} \\
+RUN ${mount}${build_command:-${mvn_cmd}${settings} ${MAVEN_CUSTOM_GOALS:-package} ${MAVEN_CUSTOM_OPTS:--DskipTests} -B} \\
     && (rm -rf .git .github .gitignore src/ .mvn/ mvnw* pom.xml 2>/dev/null || true)
 EOF
   else
@@ -167,6 +176,14 @@ COPY --chmod=755 gradlew ./
 COPY gradle/wrapper/ gradle/wrapper/
 RUN ./gradlew --version --no-daemon
 EOF
+    fi
+
+    if [ -z "$build_command" ]; then
+      if [ -n "$GRADLE_TASK" ]; then
+        build_command="${gradle_cmd} ${GRADLE_TASK} --no-daemon"
+      elif kotlin_has_stage_task "$build_dir"; then
+        build_command="${gradle_cmd} stage --no-daemon"
+      fi
     fi
 
     cat >> "$dockerfile" <<'EOF'

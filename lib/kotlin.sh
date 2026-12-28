@@ -84,7 +84,9 @@ kotlin_generate_builder() {
   fi
 
   if [ -z "$build_command" ]; then
-    if kotlin_has_stage_task "$build_dir"; then
+    if [ -n "$GRADLE_TASK" ]; then
+      build_command="${gradle_cmd} ${GRADLE_TASK} --no-daemon${build_cache}"
+    elif kotlin_has_stage_task "$build_dir"; then
       build_command="${gradle_cmd} stage --no-daemon${build_cache}"
     else
       build_command="${gradle_cmd} build -x check --no-daemon${build_cache}"
