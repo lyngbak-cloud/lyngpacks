@@ -68,6 +68,7 @@ EOF
     cat >> "$dockerfile" <<EOF
 RUN ${mount_prefix}${tool_restore}dotnet publish --configuration Release -p:PublishDir=bin/publish \\
     && find . -path "*/bin/publish/*" -type f ! -name "*.dll" ! -name "*.json" ! -name "*.pdb" -exec chmod +x {} \\; \\
+    && { [ ! -d bin/publish/wwwroot ] || cp -R bin/publish/wwwroot .; } \\
     && { rm -rf */obj */*/obj */*/*/obj 2>/dev/null; \\
     rm -rf */bin/Release/net* */bin/Debug 2>/dev/null; \\
     find . -maxdepth 3 -type f \\( -name "*.cs" -o -name "*.fs" -o -name "*.vb" -o -name "*.csproj" -o -name "*.fsproj" -o -name "*.vbproj" -o -name "*.sln" -o -name "*.slnx" \\) -delete 2>/dev/null; \\

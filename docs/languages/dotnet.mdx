@@ -83,7 +83,7 @@ The default run command for .NET applications:
 | Root (`MyApp.csproj`) | `./bin/publish/MyApp` |
 | Subdirectory (`src/Web/Web.csproj`) | `cd src/Web/bin/publish; ./Web` |
 
-With several projects, the one that uses `Microsoft.NET.Sdk.Web` is started. `AssemblyName` in the project file is used as the executable name. Projects in a subdirectory start in their publish directory, so `appsettings.json` and `wwwroot` are found, and relative paths resolve from there. Override with `RUN_COMMAND` or a `Procfile`:
+With several projects, the one that uses `Microsoft.NET.Sdk.Web` is started. `AssemblyName` in the project file is used as the executable name. Projects in a subdirectory start in their publish directory, so `appsettings.json` and `wwwroot` are found, and relative paths resolve from there. A project in the root starts in `/app`, with the published `wwwroot` files copied to `/app/wwwroot`. Override with `RUN_COMMAND` or a `Procfile`:
 
 ```text
 web: dotnet MyApp.dll --urls http://0.0.0.0:5000
