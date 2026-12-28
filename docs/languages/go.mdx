@@ -11,6 +11,8 @@ Lyngpacks detects Go when any of these files are present in your project root:
 - `Godeps/Godeps.json`
 - `glide.yaml`
 
+Only Go modules are supported. A Godeps or Glide project without `go.mod` fails with a message that explains how to migrate.
+
 ## Version Detection
 
 Go version is resolved in this order:
@@ -18,9 +20,13 @@ Go version is resolved in this order:
 | Priority | Source | Example |
 |----------|--------|---------|
 | 1 | `GO_VERSION` env var | `GO_VERSION=1.23` |
-| 2 | `.go-version` file | `1.25.0` |
-| 3 | `go` directive in `go.mod` | `go 1.23` |
-| 4 | Default | `1.27` |
+| 2 | `GOVERSION` env var | `GOVERSION=go1.23` |
+| 3 | `.go-version` file | `1.25.0` |
+| 4 | `// +heroku goVersion` in `go.mod`, unless the `go` line is newer | `// +heroku goVersion go1.24` |
+| 5 | `go` directive in `go.mod` | `go 1.23` |
+| 6 | Default | `1.27` |
+
+Builds run with `GOTOOLCHAIN=auto`, so Go downloads a newer toolchain when `go.mod` or `go.work` asks for one. Set `GOTOOLCHAIN` to change this.
 
 ## Build Process
 
@@ -34,6 +40,7 @@ WORKDIR /build
 # Go build environment (static linking)
 ENV CGO_ENABLED=0
 ENV GOOS=linux
+ENV GOTOOLCHAIN=auto
 
 # Layer 1: Copy go.mod/go.sum for layer caching
 COPY go.mod go.sum* ./
@@ -59,6 +66,8 @@ COPY --from=builder /build /app
 
 Go builds use `CGO_ENABLED=0` by default, producing fully static binaries that run on minimal base images. The linker flags `-s -w` strip debug information for smaller binaries.
 
+cgo is enabled when `go.mod` lists `mattn/go-sqlite3`, `confluent-kafka-go` or `go-duckdb`, which do not work without it. Set `CGO_ENABLED` to override either default.
+
 ### Module Name and Binary Detection
 
 The binary name is automatically derived from the module name in `go.mod`:
@@ -77,9 +86,15 @@ module github.com/user/myapp
 go 1.23
 ```
 
-Without this directive, `go build .` is used (builds the package in the current directory).
+Without this directive, every `main` package in the module is built:
 
-For multiple packages, binaries are placed in `/build/bin/`:
+- The package in the project root becomes `/app/<module name>` and is linked from `/app/bin`.
+- Other packages, such as `./cmd/worker`, become `/app/bin/worker`.
+- If the root package exists, another package that does not compile is skipped with a warning. Otherwise it fails the build.
+
+`/app/bin` is on `PATH`, so Procfile entries can use `worker` or `bin/worker`.
+
+With the directive, binaries are placed in `/build/bin/`:
 ```dockerfile
 RUN go build -ldflags="-s -w" -o /build/bin/ ./cmd/...
 ```
@@ -106,7 +121,7 @@ Set custom linker symbols using environment variables:
 -e GO_LINKER_SYMBOL=main.version -e GO_LINKER_VALUE=1.0.0
 ```
 
-This adds `-X main.version=1.0.0` to the linker flags.
+This adds `-X main.version=1.0.0` to the linker flags. Without `GO_LINKER_VALUE`, the commit hash is used.
 
 ## Run Command
 
@@ -116,10 +131,10 @@ The default run command is determined in this order:
 |----------|--------|---------|
 | 1 | `RUN_COMMAND` env var | User-specified |
 | 2 | `web:` in Procfile | From Procfile |
-| 3 | Default | `./app` (or `./myapp` based on module name) |
+| 3 | Default | The root binary (`./myapp`), otherwise `./bin/web`, otherwise the first binary. `./app` with `BUILD_COMMAND` |
 
 <Note>
-Binary names in Procfiles are automatically prefixed with `./` if they don't already have a path prefix.
+A `web` command that is only a binary name gets its path added (`./myapp` or `./bin/server`).
 </Note>
 
 ## Caching

@@ -119,7 +119,7 @@ KNOWN_BUILDER_VARS=(
   "RESULT_FILE" "CUSTOM_DATA" "BUILD_META" "USE_DHI" "DEBUG" "CACHE_KEY" "NO_CACHE" "CACHE_MODE" "CACHE_FROM" "BUILDPACKS" "PUSH_IMAGE" "TAG_LATEST"
   "REGISTRY_MIRROR" "BUILDKIT_HOST" "BUILDKIT_IMAGE" "BUILDPACK_DIR" "LYNGPACKS_VERSION" "MIGETPACKS_VERSION"
   "USE_CACHE_MOUNTS" "BUILD_CACHE_DIR" "BUILDKIT_MAX_USED_SPACE" "DHI_MIRROR" "BUILDX_NO_DEFAULT_ATTESTATIONS" "POST_BUILD_RESULT_LOG" "REGION"
-  "NODE_VERSION" "PYTHON_VERSION" "GO_VERSION" "RUBY_VERSION" "RUSTUP_TOOLCHAIN" "DENO_VERSION" "BUN_VERSION"
+  "NODE_VERSION" "PYTHON_VERSION" "GO_VERSION" "GOVERSION" "RUBY_VERSION" "RUSTUP_TOOLCHAIN" "DENO_VERSION" "BUN_VERSION"
   "PHP_VERSION" "JAVA_VERSION" "DOTNET_VERSION" "ELIXIR_VERSION" "SCALA_VERSION" "KOTLIN_VERSION"
   "KUBERNETES_.*" "[A-Z0-9_]+_SERVICE_HOST" "[A-Z0-9_]+_SERVICE_PORT(_[A-Z0-9_]+)?" "[A-Z0-9_]+_PORT_[0-9]+_(TCP|UDP|SCTP)(_[A-Z]+)?"
   # Go vars
@@ -1230,6 +1230,13 @@ warn_unsupported_version() {
   fi
 }
 
+if [ "$LANG_NORMALIZED" = "go" ] || [ "$LANG_NORMALIZED" = "golang" ]; then
+  GO_LEGACY_TOOL=$(go_legacy_tool "$EFFECTIVE_SOURCE_DIR")
+  if [ -n "$GO_LEGACY_TOOL" ]; then
+    handle_build_failure 1 "This app uses $GO_LEGACY_TOOL, which is not supported. Run 'go mod init <module-name>' and 'go mod tidy', then commit go.mod and go.sum."
+  fi
+fi
+
 header "Resolving versions"
 info "$LANGUAGE $VERSION"
 warn_unsupported_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION"
@@ -1334,17 +1341,9 @@ if [ "$LANG_NORMALIZED" = "php" ]; then
   esac
 fi
 
-# Translate Rust Procfile commands
-# Rust binary is copied from target/release/ to /build/app
+RUST_WEB_BINARY=""
 if [ "$LANG_NORMALIZED" = "rust" ]; then
-  case "$WEB_PROCESS" in
-    # ./target/release/binary [args] -> ./app [args]
-    # target/release/binary [args] -> ./app [args]
-    # ENV=value ./target/release/binary [args] -> ENV=value ./app [args]
-    *"./target/release/"*|*"target/release/"*)
-      WEB_PROCESS=$(echo "$WEB_PROCESS" | sed 's|\./target/release/[^[:space:]]*|./app|' | sed 's|target/release/[^[:space:]]*|./app|')
-      ;;
-  esac
+  RUST_WEB_BINARY=$(rust_web_binary "$WEB_PROCESS")
 fi
 
 # Translate Go/Rust commands to use relative path (binary is in /app)
@@ -1353,7 +1352,13 @@ if [ "$LANG_NORMALIZED" = "go" ] || [ "$LANG_NORMALIZED" = "golang" ] || [ "$LAN
   # prefix with ./ to run from current directory
   case "$WEB_PROCESS" in
     ./*|/*|*" "*) ;;  # Already has path prefix or has arguments
-    *) WEB_PROCESS="./$WEB_PROCESS" ;;
+    *)
+      if [ "$LANG_NORMALIZED" = "rust" ]; then
+        WEB_PROCESS="./$WEB_PROCESS"
+      else
+        WEB_PROCESS=$(go_command_path "$EFFECTIVE_SOURCE_DIR" "$WEB_PROCESS")
+      fi
+      ;;
   esac
 fi
 
@@ -1845,6 +1850,10 @@ case "$LANG_NORMALIZED" in
     ruby_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND" "$BUNDLE_WITHOUT" "$SECONDARY_LANG" "$([ "$USE_DHI" = "true" ] && echo true || echo false)"
     ;;
   go|golang)
+    if [ -n "$GO_LINKER_SYMBOL" ] && [ -z "$GO_LINKER_VALUE" ]; then
+      ensure_build_meta_json "$LANG_NORMALIZED"
+      GO_LINKER_VALUE=$(echo "$BUILD_META_JSON" | jq -r '.commit // empty')
+    fi
     go_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
     ;;
   rust)
@@ -1930,6 +1939,20 @@ if [ "$NODEJS_NPM_INSTALLED" = "true" ] && [ "$NEXTJS_STANDALONE" != "true" ]; t
   NODEJS_NPM_COPIED="true"
 fi
 
+RUNTIME_PACKAGES_STEP=""
+if [ "$LANG_NORMALIZED" = "rust" ]; then
+  RUST_RUNTIME_PACKAGES=$(rust_runtime_packages "$EFFECTIVE_SOURCE_DIR")
+  if [ -n "$RUST_RUNTIME_PACKAGES" ] && [ "$IS_DHI_IMAGE" = true ]; then
+    warning "Hardened images do not include $RUST_RUNTIME_PACKAGES, which this app needs at runtime"
+  elif [ -n "$RUST_RUNTIME_PACKAGES" ]; then
+    info "Installing runtime libraries: $RUST_RUNTIME_PACKAGES"
+    RUNTIME_PACKAGES_STEP="
+RUN apt-get update && apt-get install -y --no-install-recommends $RUST_RUNTIME_PACKAGES \\
+    && rm -rf /var/lib/apt/lists/*
+"
+  fi
+fi
+
 if [ "$IS_DHI_IMAGE" = true ]; then
   # DHI runtime base - language-specific handlers or generic fallback
   if [ "$NEXTJS_STANDALONE" = "true" ]; then
@@ -1971,7 +1994,7 @@ else
 
 # Runtime stage
 FROM ${RUNTIME_IMAGE}
-
+${RUNTIME_PACKAGES_STEP}
 # Create non-root user with home directory
 RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
     getent passwd 1000 >/dev/null 2>&1 || useradd -u 1000 -g 1000 -m miget; \\
@@ -2033,6 +2056,8 @@ case "$LANG_NORMALIZED" in
     clojure_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER" "$EFFECTIVE_SOURCE_DIR"
     ;;
   go|golang)
+    echo 'ENV PATH="$PATH:/app/bin"' >> "$RUNTIME_DOCKERFILE"
+
     # Add Go toolchain to runtime image if requested
     if [ "$GO_INSTALL_TOOLS_IN_IMAGE" = "true" ]; then
       cat >> "$RUNTIME_DOCKERFILE" <<EOF

@@ -63,8 +63,10 @@ Each language checks sources in the order listed below. The first match wins.
 | Priority | Source | Example |
 |----------|--------|---------|
 | 1 | `GO_VERSION` env var | `GO_VERSION=1.22.0` |
-| 2 | `.go-version` file | `1.22.0` |
-| 3 | `go.mod` go directive | `go 1.22` |
+| 2 | `GOVERSION` env var | `GOVERSION=go1.22` |
+| 3 | `.go-version` file | `1.22.0` |
+| 4 | `go.mod` `// +heroku goVersion`, unless the go directive is newer | `// +heroku goVersion go1.22` |
+| 5 | `go.mod` go directive | `go 1.22` |
 | - | Default | `1.27` |
 
 ### Rust
@@ -75,6 +77,8 @@ Each language checks sources in the order listed below. The first match wins.
 | 2 | `rust-toolchain` file | `1.80.0` |
 | 3 | `rust-toolchain.toml` channel | `channel = "1.80.0"` |
 | - | Default | `1.100.1` |
+
+Channels such as `stable` or `nightly` use the default image, and `rustup` installs the channel.
 
 ### PHP
 

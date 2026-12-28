@@ -195,7 +195,8 @@ case "$LANG_NORMALIZED" in
     fi
     ;;
   go|golang)
-    DEFAULT_WEB_PROCESS="./app"
+    source "$BUILDPACK_DIR/lib/go.sh"
+    DEFAULT_WEB_PROCESS=$(go_default_command "$BUILD_DIR")
     ;;
   rust)
     DEFAULT_WEB_PROCESS="./app"
@@ -314,19 +315,6 @@ elif [ -n "$PROCFILE_FIRST" ]; then
   WEB_PROCESS="$PROCFILE_FIRST"
 else
   WEB_PROCESS="$DEFAULT_WEB_PROCESS"
-fi
-
-# Translate Rust Procfile commands
-# Rust binary is copied from target/release/ to /build/app
-if [ "$LANG_NORMALIZED" = "rust" ]; then
-  case "$WEB_PROCESS" in
-    # ./target/release/binary [args] -> ./app [args]
-    # target/release/binary [args] -> ./app [args]
-    # ENV=value ./target/release/binary [args] -> ENV=value ./app [args]
-    *"./target/release/"*|*"target/release/"*)
-      WEB_PROCESS=$(echo "$WEB_PROCESS" | sed 's|\./target/release/[^[:space:]]*|./app|' | sed 's|target/release/[^[:space:]]*|./app|')
-      ;;
-  esac
 fi
 
 # Translate PHP commands to FrankenPHP equivalents
