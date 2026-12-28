@@ -42,8 +42,9 @@ Each language checks sources in the order listed below. The first match wins.
 | Priority | Source | Example |
 |----------|--------|---------|
 | 1 | `RUBY_VERSION` env var | `RUBY_VERSION=3.3.0` |
-| 2 | `.ruby-version` file | `3.3.0` |
-| 3 | `Gemfile` ruby directive | `ruby "3.3.0"` |
+| 2 | `Gemfile.lock` `RUBY VERSION`, unless the `Gemfile` excludes it | `ruby 3.3.0p0` |
+| 3 | `.ruby-version` file | `3.3.0` |
+| 4 | `Gemfile` ruby directive | `ruby "3.3.0"` |
 | - | Default | `3.4.13` |
 
 ### Python
@@ -174,7 +175,7 @@ With Node.js lines `22`, `24` and `26`, Python lines `3.11` to `3.15`, Ruby line
 These rules keep a range from moving an app onto a new version by surprise:
 
 - A range with only a lower bound, such as `>= 3.2` or `>=8.3`, stays within one major version: `>= 3.2` resolves to `3.4`, not `4.0`. Node.js is the exception, because each Node.js line is a major version.
-- For Ruby, when the `Gemfile` gives a range and `Gemfile.lock` records a `RUBY VERSION` inside it, that release line is used.
+- For Ruby, when the `Gemfile` gives a range and `Gemfile.lock` records a `RUBY VERSION` inside it, that release line is used. A `.ruby-version` with a newer patch of the same line is kept.
 - For PHP, the version also has to satisfy every non-dev package in `composer.lock`. PHP `8.2` is used when nothing newer fits.
 - For Python, an app that was built before stays on its last release line while the range allows it. An exclusion such as `!=3.12.*` skips that line.
 
