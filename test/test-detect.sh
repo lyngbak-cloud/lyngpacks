@@ -375,6 +375,13 @@ run_tests() {
   test_version_exact "Ruby exact Gemfile version beats the lockfile" "ruby" "3.3.5" "Gemfile" 'ruby "3.3.5"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.4.4p34\n\nBUNDLED WITH\n   2.6.7\n'
   test_version_exact "PHP open minimum stays in its major" "php" "8.4" "composer.json" '{"require":{"php":">=8.2"}}'
   test_version_exact "PHP explicit upper bound may cross a major" "php" "9.0" "composer.json" '{"require":{"php":">=8.2 <10"}}'
+  test_version_exact "PHP version outside require is ignored" "php" "8.4" "composer.json" '{\n"require":{\n"php":"^8.2"\n},\n"config":{"platform":{\n"php":"8.3.10"\n}}\n}'
+  test_version_exact "PHP range follows the locked packages" "php" "8.3" "composer.json" '{"require":{"php":"^8.2"}}' "composer.lock" '{"packages":[{"require":{"php":">=7.4.0 <8.4.0"}},{"require":[]},{"require":{"php":"~8.2.0 || ~8.3.0"}}],"packages-dev":[{"require":{"php":"~8.2.0"}}]}'
+  test_version_exact "PHP locked packages that fit no line are ignored" "php" $'       No supported PHP version satisfies every package in composer.lock. Using PHP 8.4\n8.4' "composer.json" '{"require":{"php":"^8.2"}}' "composer.lock" '{"packages":[{"require":{"php":"^7.4"}}]}'
+  test_version_exact "PHP exact version beats the lockfile" "php" "8.4.12" "composer.json" '{"require":{"php":"8.4.12"}}' "composer.lock" '{"packages":[{"require":{"php":"~8.3.0"}}]}'
+  test_version_exact "PHP without require.php follows the locked packages" "php" "8.3" "composer.json" '{"require":{}}' "composer.lock" '{"packages":[{"require":{"php":"~8.3.0"}}]}'
+  echo '{"php":{"lines":["8.3","8.4","8.5"]}}' > "$TEST_DIR/versions-no82.json"
+  LYNGPACKS_VERSIONS_FILE="$TEST_DIR/versions-no82.json" test_version_exact "PHP limited to a retired line gets it" "php" "8.2" "composer.json" '{"require":{"php":"~8.1.0 || ~8.2.0"}}'
   test_version_exact "Python open minimum below every line picks the lowest major that has one" "python" "3.13" "pyproject.toml" '[project]\nrequires-python = ">=2.7"\n'
   export PREVIOUS_VERSION="3.12"
   test_version_exact "Python without a version keeps the last build's line" "python" "3.12" "requirements.txt" 'flask\n'
@@ -382,6 +389,7 @@ run_tests() {
   test_version_exact "Python uv.lock range keeps the last build's line" "python" "3.12" "uv.lock" 'requires-python = ">=3.11"\n'
   test_version_exact "Python range that excludes the last build's line moves on" "python" "3.13" "pyproject.toml" '[project]\nrequires-python = ">=3.13"\n'
   test_version_exact "Python explicit version beats the last build's line" "python" "3.13" ".python-version" '3.13\n'
+  PREVIOUS_VERSION="8.3" test_version_exact "PHP without a version keeps the last build's line" "php" "8.3" "composer.json" '{"require":{}}' "composer.lock" '{"packages":[{"require":{"php":"^8.1"}}]}'
   unset PREVIOUS_VERSION
   test_version_exact "Ruby exact version stays exact" "ruby" "3.3.5" "Gemfile" 'ruby "3.3.5"\n'
 

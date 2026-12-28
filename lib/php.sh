@@ -14,7 +14,7 @@ php_get_images() {
     # FrankenPHP: modern PHP app server (Go + Caddy based)
     local php_major_minor=$(echo "$version" | sed 's/^\([0-9]*\.[0-9]*\).*/\1/')
     case "$php_major_minor" in
-      8.[3-9]|8.[1-9][0-9]|9.*)
+      8.[2-9]|8.[1-9][0-9]|9.*)
         if echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
           BUILD_IMAGE="dunglas/frankenphp:builder-php${version}"
           RUNTIME_IMAGE="dunglas/frankenphp:php${version}"

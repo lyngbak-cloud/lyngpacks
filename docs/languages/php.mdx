@@ -20,10 +20,10 @@ PHP version is resolved in the following priority order:
 | `composer.json` (`require.php`) | `"php": ">=8.3"` |
 | Default | `8.5` |
 
-Version constraints from `composer.json` (e.g., `>=8.3`, `^8.4`) are normalized to Docker-compatible versions.
+Version constraints from `composer.json` (e.g., `>=8.3`, `^8.4`) resolve to the newest supported version that also satisfies every package in `composer.lock`. For example, `^8.2` resolves to `8.4` when a locked package requires `<8.5.0`. Packages in `packages-dev` are not considered, because they are not installed. If no version fits every package, the constraint in `composer.json` decides and the build prints a warning.
 
 <Note>
-Lyngpacks uses the FrankenPHP image for the PHP version you ask for, from 8.3 up. Older versions fall back to PHP 8.3 with a warning.
+Lyngpacks uses the FrankenPHP image for the PHP version you ask for, from 8.2 up. PHP 8.2 is used only when the app does not allow a newer version, and the build prints a warning. Older versions fall back to PHP 8.3 with a warning.
 </Note>
 
 ## Build Process

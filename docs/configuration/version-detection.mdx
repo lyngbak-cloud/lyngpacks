@@ -83,6 +83,7 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `PHP_VERSION` env var | `PHP_VERSION=8.3` |
 | 2 | `.php-version` file | `8.3` |
 | 3 | `composer.json` `require.php` | `"php": ">=8.3"` |
+| 4 | `composer.lock` `require.php` of the locked packages | `"php": "~8.3.0"` |
 | - | Default | `8.5` |
 
 ### Java
@@ -166,6 +167,7 @@ These rules keep a range from moving an app onto a new version by surprise:
 
 - A range with only a lower bound, such as `>= 3.2` or `>=8.3`, stays within one major version: `>= 3.2` resolves to `3.4`, not `4.0`. Node.js is the exception, because each Node.js line is a major version.
 - For Ruby, when the `Gemfile` gives a range and `Gemfile.lock` records a `RUBY VERSION` inside it, that release line is used.
+- For PHP, the version also has to satisfy every non-dev package in `composer.lock`. PHP `8.2` is used when nothing newer fits.
 - For Python, an app that was built before stays on its last release line while the range allows it.
 
 An exact version such as `22.11.0` is never changed. To keep a specific line, pin it in `.node-version`, `.python-version`, `.ruby-version` or `.php-version`.

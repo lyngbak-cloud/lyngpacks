@@ -449,6 +449,32 @@ detect_go_version() {
   return 0
 }
 
+php_line_satisfies_all() {
+  local line="$1" constraint group satisfied
+  while IFS= read -r constraint; do
+    [ -n "$constraint" ] || continue
+    satisfied=false
+    while IFS= read -r group; do
+      if line_satisfies "php" "$line" "$group"; then
+        satisfied=true
+        break
+      fi
+    done <<< "$(echo "$constraint" | sed 's/||/|/g' | tr '|' '\n')"
+    [ "$satisfied" = true ] || return 1
+  done <<< "$2"
+}
+
+php_newest_line() {
+  local max_major="$1" constraints="$2" line
+  for line in $(jq -r '.php.lines // [] | reverse | .[]' "$VERSIONS_FILE" 2>/dev/null || true) 8.2; do
+    [ "${line%%.*}" -le "$max_major" ] || continue
+    if php_line_satisfies_all "$line" "$constraints"; then
+      echo "$line"
+      return 0
+    fi
+  done
+}
+
 # Detect PHP version
 detect_php_version() {
   local version=""
@@ -466,23 +492,34 @@ detect_php_version() {
     return 0
   fi
 
-  # Check composer.json
+  # Check composer.json and composer.lock
+  local constraint="" locked="" fallback="${PREVIOUS_VERSION:-8.5}"
   if [ -f "$BUILD_DIR/composer.json" ]; then
-    version=$(cat "$BUILD_DIR/composer.json" | \
-      grep -E '"php"[[:space:]]*:' | \
-      sed -E 's/.*"php"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | \
-      tr -d '[:space:]')
-
-    if [ -n "$version" ]; then
-      # Normalize composer version constraints to Docker-compatible versions
-      version=$(normalize_version_constraint "$version" "php")
-      echo "$version"
-      return 0
-    fi
+    constraint=$(jq -r '.require | objects | .php // empty' "$BUILD_DIR/composer.json" 2>/dev/null | tr -d '[:space:]' || true)
+    locked=$(jq -r '[.packages[]?.require | objects | .php // empty] | unique | .[]' "$BUILD_DIR/composer.lock" 2>/dev/null || true)
   fi
 
-  # Default version if nothing specified
-  echo "${PREVIOUS_VERSION:-8.5}"
+  if [ -n "$constraint" ]; then
+    fallback=$(normalize_version_constraint "$constraint" "php")
+    if ! echo "$constraint" | grep -qE '[<>^~|*,xX]'; then
+      echo "$fallback"
+      return 0
+    fi
+    version=$(php_newest_line "${fallback%%.*}" "$constraint")
+    fallback="${version:-$fallback}"
+  fi
+
+  if [ "$fallback" = "undeclared" ] || php_line_satisfies_all "$fallback" "$locked"; then
+    echo "$fallback"
+    return 0
+  fi
+
+  version=$(php_newest_line "${fallback%%.*}" "$constraint"$'\n'"$locked")
+  if [ -z "$version" ]; then
+    version="$fallback"
+    echo "       No supported PHP version satisfies every package in composer.lock. Using PHP $version" >&2
+  fi
+  echo "$version"
   return 0
 }
 

@@ -42,7 +42,7 @@ php_get_images 8.4.3 false >/dev/null 2>&1
 assert "a full version is used as is" '[ "$RUNTIME_IMAGE" = "dunglas/frankenphp:php8.4.3" ]'
 
 php_get_images 8.2 false >/dev/null 2>&1
-assert "8.2 falls back to 8.3" '[ "$RUNTIME_IMAGE" = "dunglas/frankenphp:php8.3" ]'
+assert "8.2 still has its image" '[ "$RUNTIME_IMAGE" = "dunglas/frankenphp:php8.2" ]'
 
 php_get_images 8.1 false >/dev/null 2>&1
 assert "8.1 falls back to 8.3" '[ "$RUNTIME_IMAGE" = "dunglas/frankenphp:php8.3" ]'
