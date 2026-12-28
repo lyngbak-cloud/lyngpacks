@@ -49,6 +49,16 @@ scala_get_images() {
   SCALA_JAVA_MAJOR="$java_major"
 }
 
+scala_supported_jdk() {
+  case "$1" in
+    8|11|17|21|25) echo "$1" ;;
+    *)
+      warning "Java $1 is not available for sbt builds. Using Java 25." >&2
+      echo "25"
+      ;;
+  esac
+}
+
 # Detect sbt version from project
 # Returns: sbt version or empty
 scala_detect_sbt_version() {

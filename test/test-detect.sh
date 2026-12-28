@@ -127,6 +127,7 @@ test_version_exact() {
   mkdir -p "$dir"
   printf '%b' "$content" > "$dir/$file"
   if [ -n "$6" ]; then
+    mkdir -p "$(dirname "$dir/$6")"
     printf '%b' "$7" > "$dir/$6"
   fi
 
@@ -389,6 +390,22 @@ run_tests() {
   test_version_exact "Range without a versions file keeps its lower bound" "nodejs" "18" "package.json" '{"engines":{"node":">=18"}}'
   export LYNGPACKS_VERSIONS_FILE="$TEST_DIR/versions.json"
   test_version_exact "Java distribution prefix" "java" "21" "system.properties" 'java.runtime.version=zulu-21\n'
+  test_version_exact "JDK: exact version gives the major" "java" "21" "system.properties" 'java.runtime.version=21.0.13\n'
+  test_version_exact "JDK: 1.8" "java" "8" "system.properties" 'java.runtime.version=1.8\n'
+  test_version_exact "JDK: space separator" "java" "17" "system.properties" 'java.runtime.version 17\n'
+  test_version_exact "JDK: jenv version file" "java" "17" ".java-version" 'openjdk64-17.0.1\n'
+  test_version_exact "JDK: pom property reference" "java" "17" "pom.xml" '<maven.compiler.release>${java.version}</maven.compiler.release>\n<java.version>17</java.version>\n'
+  test_version_exact "JDK: pom compiler target" "java" "17" "pom.xml" '<maven.compiler.source>17</maven.compiler.source>\n<maven.compiler.target>17</maven.compiler.target>\n'
+  test_version_exact "JDK: old pom compiler target keeps the default" "java" "25" "pom.xml" '<maven.compiler.target>8</maven.compiler.target>\n'
+  test_version_exact "JDK: Gradle toolchain" "java" "17" "build.gradle" 'java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }\n'
+  test_version_exact "JDK: test launcher is not a toolchain" "java" "25" "build.gradle" 'javaLauncher = javaToolchains.launcherFor {\n languageVersion = JavaLanguageVersion.of(11)\n}\n'
+  test_version_exact "JDK: auto-provisioned toolchain keeps the default" "java" "25" "build.gradle" 'languageVersion = JavaLanguageVersion.of(17)\n' "settings.gradle" 'id "org.gradle.toolchains.foojay-resolver-convention"\n'
+  test_version_exact "JDK: Gradle wrapper before 9.1" "java" "21" "build.gradle" "" "gradle/wrapper/gradle-wrapper.properties" 'distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n'
+  test_version_exact "JDK: Gradle wrapper 9.1" "java" "25" "build.gradle" "" "gradle/wrapper/gradle-wrapper.properties" 'distributionUrl=https\\://services.gradle.org/distributions/gradle-9.1.0-bin.zip\n'
+  test_version_exact "JDK: Kotlin default" "kotlin-jdk" "21" "build.gradle.kts" ""
+  test_version_exact "JDK: Kotlin jvmToolchain" "kotlin-jdk" "25" "build.gradle.kts" 'kotlin { jvmToolchain(25) }\n'
+  test_version_exact "JDK: sbt ignores a pom" "jdk" "25" "pom.xml" '<java.version>8</java.version>\n'
+  test_version_exact "JDK: sbt reads system.properties 1.8" "jdk" "8" "system.properties" 'java.runtime.version=1.8\n'
   test_version_exact "Ruby version from Gemfile file directive" "ruby" "3.3.1" "Gemfile" 'ruby file: ".tool-versions"\n' ".tool-versions" 'nodejs 20.11.0\nruby 3.3.1\n'
 }
 

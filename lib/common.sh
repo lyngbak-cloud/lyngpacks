@@ -255,7 +255,7 @@ version_language() {
     node) echo nodejs ;;
     golang) echo go ;;
     .net|csharp) echo dotnet ;;
-    maven|gradle) echo java ;;
+    maven|gradle|jdk|kotlin-jdk) echo java ;;
     *) echo "$1" ;;
   esac
 }
@@ -346,7 +346,7 @@ warn_undeclared_version() {
     php) hint="Set require.php in composer.json" ;;
     go) hint="Add a go line to go.mod" ;;
     rust) hint="Add a rust-toolchain.toml file" ;;
-    java|kotlin|scala|clojure) hint="Set java.runtime.version in system.properties" ;;
+    java) hint="Set java.runtime.version in system.properties" ;;
     dotnet) hint="Set TargetFramework in your project file" ;;
     elixir) hint="Add a .elixir-version file" ;;
     bun) hint="Add a .bun-version file" ;;

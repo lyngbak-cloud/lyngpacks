@@ -486,51 +486,102 @@ detect_php_version() {
   return 0
 }
 
+jdk_major() {
+  echo "$1" | sed -nE 's/^([A-Za-z][A-Za-z0-9_.]*-)*(1\.)?([0-9]+).*/\3/p'
+}
+
+gradle_toolchain_version() {
+  find "$BUILD_DIR" -type d \( -name build -o -name .gradle -o -name .git -o -name node_modules \) -prune -o \
+    -type f \( -name '*.gradle' -o -name '*.gradle.kts' \) \
+    -exec awk '/^[[:space:]]*(\/\/|\*)/ { next } /(launcher|compiler|javadocTool)For/ { skip = NR + 1 } NR > skip' {} + 2>/dev/null \
+    | sed -nE "s/.*(JavaLanguageVersion\.of|jvmToolchain)[[:space:]]*\([[:space:]]*[\"']?([0-9]+).*/\2/p" \
+    | sort -n | tail -1
+}
+
+gradle_wrapper_before_jdk25() {
+  local version
+  version=$(sed -nE 's/^distributionUrl=.*gradle-([0-9]+(\.[0-9]+)?).*/\1/p' "$BUILD_DIR/gradle/wrapper/gradle-wrapper.properties" 2>/dev/null | head -1)
+  [ -n "$version" ] && [ "$(version_number "$version")" -lt 9001 ]
+}
+
+pom_jdk_major() {
+  local value name depth
+  while IFS= read -r value; do
+    for depth in 1 2 3; do
+      case "$value" in '${'*'}') ;; *) break ;; esac
+      name="${value#??}"
+      name="${name%\}}"
+      value=$(sed -nE "s/.*<${name//./\\.}>[[:space:]]*([^<[:space:]]+).*/\1/p" "$BUILD_DIR/pom.xml" | head -1)
+    done
+    value=$(jdk_major "$value")
+    if [ -n "$value" ]; then
+      echo "$value"
+      return 0
+    fi
+  done < <(sed -nE "s/.*<($1)>[[:space:]]*([^<[:space:]]+).*/\2/p" "$BUILD_DIR/pom.xml" 2>/dev/null)
+}
+
 # Detect Java version
 detect_java_version() {
-  local version=""
+  local default="$1" build_tool="$2" version="" toolchain="" target=""
 
   # Check JAVA_VERSION environment variable first
-  if [ -n "$JAVA_VERSION" ]; then
-    echo "$JAVA_VERSION"
+  version=$(jdk_major "$JAVA_VERSION")
+  if [ -n "$version" ]; then
+    echo "$version"
     return 0
   fi
 
   # Check .java-version
   if [ -f "$BUILD_DIR/.java-version" ]; then
-    version=$(grep -v '^#' "$BUILD_DIR/.java-version" | grep -v '^$' | head -1 | tr -d '[:space:]')
-    echo "$version"
-    return 0
+    version=$(jdk_major "$(grep -v '^#' "$BUILD_DIR/.java-version" | grep -v '^$' | head -1 | tr -d '[:space:]')")
+    if [ -n "$version" ]; then
+      echo "$version"
+      return 0
+    fi
   fi
 
   # Check system.properties
   if [ -f "$BUILD_DIR/system.properties" ]; then
-    version=$(grep -E "^java.runtime.version" "$BUILD_DIR/system.properties" | \
-      cut -d'=' -f2 | \
-      tr -d '[:space:]' | \
-      sed -E 's/^[a-z]+-//')
-
+    version=$(jdk_major "$(sed -nE 's/^java\.runtime\.version([[:space:]]*=[[:space:]]*|[[:space:]]+)([^[:space:]]+).*/\2/p' "$BUILD_DIR/system.properties" | head -1)")
     if [ -n "$version" ]; then
       echo "$version"
       return 0
     fi
+  fi
+
+  if [ "$build_tool" = "gradle" ]; then
+    toolchain=$(gradle_toolchain_version)
+  fi
+  if [ -n "$toolchain" ] && ! grep -qs 'foojay' "$BUILD_DIR/settings.gradle" "$BUILD_DIR/settings.gradle.kts"; then
+    echo "$toolchain"
+    return 0
   fi
 
   # Check pom.xml
-  if [ -f "$BUILD_DIR/pom.xml" ]; then
-    version=$(grep -E "<java.version>|<maven.compiler.release>" "$BUILD_DIR/pom.xml" | \
-      head -1 | \
-      sed -E 's/.*>([0-9.]+)<.*/\1/' | \
-      tr -d '[:space:]')
-
+  if [ "$build_tool" = "maven" ]; then
+    version=$(pom_jdk_major 'java\.version|maven\.compiler\.release')
     if [ -n "$version" ]; then
       echo "$version"
       return 0
     fi
+    target=$(pom_jdk_major 'maven\.compiler\.target|maven\.compiler\.source')
   fi
 
-  # Default version if nothing specified
-  echo "${PREVIOUS_VERSION:-25}"
+  if [ -n "$PREVIOUS_VERSION" ]; then
+    version="$PREVIOUS_VERSION"
+  elif [ "${target:-0}" -ge 17 ]; then
+    version="$target"
+  elif [ "$build_tool" = "gradle" ] && [ "$default" -gt 21 ] && gradle_wrapper_before_jdk25; then
+    version=21
+  else
+    version="$default"
+  fi
+  if [[ "$version" == [0-9]* ]]; then
+    [ "${toolchain:-0}" -gt "$version" ] && version="$toolchain"
+    [ "${target:-0}" -gt "$version" ] && version="$target"
+  fi
+  echo "$version"
   return 0
 }
 
@@ -978,7 +1029,13 @@ case "$LANGUAGE" in
     detect_php_version
     ;;
   java|Java|maven|gradle)
-    detect_java_version
+    detect_java_version 25 "$([ -f "$BUILD_DIR/pom.xml" ] && echo maven || echo gradle)"
+    ;;
+  jdk)
+    detect_java_version 25 ""
+    ;;
+  kotlin-jdk)
+    detect_java_version 21 gradle
     ;;
   dotnet|.net|.NET|csharp)
     detect_dotnet_version
@@ -1026,7 +1083,7 @@ case "$LANGUAGE" in
       echo "PHP_VERSION=$(detect_php_version)"
     fi
     if [ -f "$BUILD_DIR/pom.xml" ] || [ -f "$BUILD_DIR/build.gradle" ]; then
-      echo "JAVA_VERSION=$(detect_java_version)"
+      echo "JAVA_VERSION=$(LANGUAGE=java "$0" "$BUILD_DIR")"
     fi
     ;;
 esac
