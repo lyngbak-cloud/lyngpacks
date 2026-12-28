@@ -2049,7 +2049,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
   # The glob pattern "target/*.jar" doesn't work in distroless (no shell)
   if [[ "$LANG_NORMALIZED" == "java" || "$LANG_NORMALIZED" == "kotlin" ]]; then
     if [[ "$DHI_WEB_PROCESS" == *"*.jar"* ]]; then
-      DHI_WEB_PROCESS="java -jar app.jar"
+      DHI_WEB_PROCESS="java $(echo "$DHI_WEB_PROCESS" | sed -nE 's/^java (-D(server|quarkus\.http|micronaut\.server)\.port=)[^ ]+ .*/\15000 /p')-jar app.jar"
       info "Java DHI: Using app.jar (copied from build output)"
     fi
   fi
@@ -2087,7 +2087,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
   # For Scala DHI: convert sbt-native-packager script to direct java call
   # The script at target/universal/stage/bin/<app> is a bash script (won't work in distroless)
   # We need to call java directly with the classpath and main class
-  if [[ "$LANG_NORMALIZED" == "scala" ]] && [[ "$DHI_WEB_PROCESS" == "target/universal/stage/bin/"* ]]; then
+  if [[ "$LANG_NORMALIZED" == "scala" ]] && [[ "$DHI_WEB_PROCESS" == "target/universal/stage/bin/"* || "$DHI_WEB_PROCESS" == "\$(ls target/universal/stage/bin/"* ]]; then
     # Detect if Play Framework app
     IS_PLAY_APP=false
     if [ -f "$EFFECTIVE_SOURCE_DIR/build.sbt" ] && grep -q "PlayScala\|PlayJava\|play.sbt.Play" "$EFFECTIVE_SOURCE_DIR/build.sbt"; then

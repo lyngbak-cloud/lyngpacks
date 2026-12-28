@@ -94,6 +94,23 @@ rm -f "$TMP/d-cmd"
 scala_generate_builder "$TMP/d-cmd" "$TMP/np" "sbt dist" >/dev/null 2>&1
 assert "BUILD_COMMAND replaces sbt tasks" 'grep -q "sbt dist \\\\" "$TMP/d-cmd" && ! grep -q "sbt compile stage" "$TMP/d-cmd"'
 
+assert "supported JDK kept" '[ "$(scala_supported_jdk 11)" = 11 ] && [ "$(scala_supported_jdk 21)" = 21 ]'
+assert "unavailable JDK falls back with a warning" '[ "$(scala_supported_jdk 24 2>/dev/null)" = 25 ] && scala_supported_jdk 24 2>&1 >/dev/null | grep -q "Java 24 is not available"'
+
+run_web() {
+  local cmd
+  cmd=$("$ROOT_DIR/bin/release" "$1" | sed -n 's/^ *web: //p')
+  (cd "$1" && PORT=5000 sh -c "echo $cmd")
+}
+mkdir -p "$TMP/play/target/universal/stage/bin" "$TMP/np/web/target/universal/stage/bin"
+touch "$TMP/play/target/universal/stage/bin/my-play" "$TMP/play/target/universal/stage/bin/my-play.bat" "$TMP/np/web/target/universal/stage/bin/web"
+chmod +x "$TMP/play/target/universal/stage/bin/my-play" "$TMP/np/web/target/universal/stage/bin/web"
+assert "Play script found after the build and given PORT" '[ "$(run_web "$TMP/play")" = "./target/universal/stage/bin/my-play -Dhttp.port=5000" ]'
+assert "subproject script found, no Play flag" '[ "$(run_web "$TMP/np")" = "./web/target/universal/stage/bin/web" ]'
+echo 'name := "named"' >> "$TMP/play/build.sbt"
+touch "$TMP/play/target/universal/stage/bin/named"
+assert "script named after the project preferred" '[ "$(run_web "$TMP/play")" = "target/universal/stage/bin/named -Dhttp.port=5000" ]'
+
 echo ""
 echo "Tests run: $TESTS_RUN, passed: $TESTS_PASSED, failed: $TESTS_FAILED"
 [ "$TESTS_FAILED" -eq 0 ]
