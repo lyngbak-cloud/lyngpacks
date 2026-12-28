@@ -410,6 +410,8 @@ run_tests() {
   test_version_exact "Ruby .ruby-version comment and gemset" "ruby" "3.3.6" ".ruby-version" 'ruby-3.3.6@app # prod\n'
   test_version_exact "Ruby stale .ruby-version loses to the lockfile" "ruby" "3.4.1" "Gemfile" 'ruby "3.4.1"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.4.1p0\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.3.0\n'
   test_version_exact "Ruby newer patch in .ruby-version is kept" "ruby" "3.3.8" "Gemfile" 'ruby ">= 3.2"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.6p108\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.3.8\n'
+  test_version_exact "Ruby newer line in .ruby-version is kept" "ruby" "3.4.5" "Gemfile" 'gem "rack"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.1p0\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.4.5\n'
+  test_version_exact "Ruby newer .ruby-version outside the Gemfile range is ignored" "ruby" "3.3" "Gemfile" 'ruby "~> 3.3.0"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.1p0\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.4.5\n'
   test_version_exact "Ruby stale lockfile loses to a .ruby-version the Gemfile requires" "ruby" "3.4.5" "Gemfile" 'ruby file: ".ruby-version"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.4.1p0\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.4.5\n'
   test_version_exact "PHP open minimum stays in its major" "php" "8.4" "composer.json" '{"require":{"php":">=8.2"}}'
   test_version_exact "PHP explicit upper bound may cross a major" "php" "9.0" "composer.json" '{"require":{"php":">=8.2 <10"}}'

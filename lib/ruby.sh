@@ -319,12 +319,11 @@ EOF
     # Run each assets task only when the app defines it, then cleanup
     cat >> "$dockerfile" <<EOF
 ARG RAILS_ENV
-ARG DATABASE_URL
 ENV RAILS_ENV=\${RAILS_ENV:-${rails_env}}
 ENV RAILS_GROUPS=assets
 ENV SECRET_KEY_BASE=${build_secret_key_base}
 ENV SECRET_KEY_BASE_DUMMY=1
-ENV DATABASE_URL=\${DATABASE_URL:-${dummy_db_url}}
+ENV DATABASE_URL=${dummy_db_url}
 RUN ${assets_mount}rm -rf .bundle/config bin/bundle && \\
     ${custom_build}{ bundle exec rake -P > /tmp/rake-tasks || ${on_load_error}; } && \\
     for task in assets:precompile assets:clean; do \\

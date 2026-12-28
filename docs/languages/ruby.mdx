@@ -102,7 +102,7 @@ If your `Gemfile` reads other project files (`gemspec`, `eval_gemfile`, `require
 
 If your project has a `Rakefile`, Lyngpacks automatically:
 
-1. Sets `SECRET_KEY_BASE_DUMMY=1` and a build-only `SECRET_KEY_BASE` derived from `CACHE_KEY`. `RAILS_ENV` and `DATABASE_URL` come from your app's variables, with `production` and a dummy URL as fallbacks
+1. Sets `SECRET_KEY_BASE_DUMMY=1` and a build-only `SECRET_KEY_BASE` derived from `CACHE_KEY`. `RAILS_ENV` comes from your app's variables, or is `production`. `DATABASE_URL` is a dummy URL
 2. Runs `bundle exec rake assets:precompile` if the app defines that task
 3. Runs `bundle exec rake assets:clean` if the app defines that task
 

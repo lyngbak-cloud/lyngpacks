@@ -387,6 +387,8 @@ detect_ruby_version() {
     if { [ -z "$requirement" ] || echo "$requirement" | grep -qE '[<>~^=,]'; } && line_satisfies "ruby" "${locked%.*}" "$requirement"; then
       if [ "${pinned%.*}" = "${locked%.*}" ] && [ "${pinned##*.}" -ge "${locked##*.}" ] 2>/dev/null; then
         echo "$pinned"
+      elif [ -n "$pinned" ] && [ "$(version_number "$pinned")" -gt "$(version_number "$locked")" ] && { [ -z "$requirement" ] || line_satisfies "ruby" "$pinned" "$requirement"; }; then
+        echo "$pinned"
       else
         echo "${locked%.*}"
       fi

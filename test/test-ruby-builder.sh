@@ -71,7 +71,7 @@ assert "gem cache dropped in the install layer" 'grep "bundle install" "$TMP/a.i
 assert "sprockets cache mount on precompile" 'grep "assets:precompile" "$TMP/a.i" | grep -q "id=app-assets,target=/build/tmp/cache/assets"'
 assert "bundle config removal folded into precompile" 'grep "assets:precompile" "$TMP/a.i" | grep -q "rm -rf .bundle/config bin/bundle"'
 assert "assets tasks run only when defined" 'grep "assets:precompile" "$TMP/a.i" | grep -q "rake -P > /tmp/rake-tasks || exit 1; }.*for task in assets:precompile assets:clean; do *if grep -qx \"rake .task\""'
-assert "app RAILS_ENV and DATABASE_URL reach the build" 'grep -qxF "ENV RAILS_ENV=\${RAILS_ENV:-production}" "$TMP/a.i" && grep -qF "ENV DATABASE_URL=\${DATABASE_URL:-postgres://" "$TMP/a.i"'
+assert "app RAILS_ENV reaches the build, DATABASE_URL stays a dummy" 'grep -qxF "ENV RAILS_ENV=\${RAILS_ENV:-production}" "$TMP/a.i" && grep -qF "ENV DATABASE_URL=postgres://" "$TMP/a.i"'
 assert "app BUNDLE_WITHOUT reaches the build" 'grep "bundle install" "$TMP/a.i" | grep -qF "without \"\${BUNDLE_WITHOUT-development test}\""'
 assert "runtime dirs folded into precompile" 'grep "assets:precompile" "$TMP/a.i" | grep -q "mkdir -p /build/tmp /build/log"'
 assert "single COPY . . after bundle install" '[ "$(grep -c "^COPY \. \.$" "$TMP/a.i")" -eq 1 ] && [ "$(line_of "$TMP/a.i" "^COPY \. \.$")" -gt "$(line_of "$TMP/a.i" "bundle install")" ]'
