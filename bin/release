@@ -103,6 +103,8 @@ case "$LANG_NORMALIZED" in
       HAS_GUNICORN=true
     elif [ -f "$BUILD_DIR/uv.lock" ] && grep -qi 'name = "gunicorn"' "$BUILD_DIR/uv.lock"; then
       HAS_GUNICORN=true
+    elif [ -f "$BUILD_DIR/Pipfile" ] && grep -qi "gunicorn" "$BUILD_DIR/Pipfile"; then
+      HAS_GUNICORN=true
     fi
 
     # Check if uvicorn is installed (FastAPI/Starlette)
@@ -112,6 +114,8 @@ case "$LANG_NORMALIZED" in
     elif [ -f "$BUILD_DIR/pyproject.toml" ] && grep -qi "uvicorn" "$BUILD_DIR/pyproject.toml"; then
       HAS_UVICORN=true
     elif [ -f "$BUILD_DIR/uv.lock" ] && grep -qi 'name = "uvicorn"' "$BUILD_DIR/uv.lock"; then
+      HAS_UVICORN=true
+    elif [ -f "$BUILD_DIR/Pipfile" ] && grep -qi "uvicorn" "$BUILD_DIR/Pipfile"; then
       HAS_UVICORN=true
     fi
 

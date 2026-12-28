@@ -21,14 +21,15 @@ Python version is resolved in this order:
 | 1 | `PYTHON_VERSION` env var | `PYTHON_VERSION=3.12` |
 | 2 | `.python-version` file | `3.12.8` |
 | 3 | `runtime.txt` file | `python-3.12.8` |
-| 4 | `requires-python` in `uv.lock` | `requires-python = ">=3.13"` |
-| 5 | `requires-python` in `pyproject.toml` | `requires-python = ">=3.12"` |
-| 6 | Release line of the last build | `3.12` |
-| 7 | Default | `3.15` |
+| 4 | `python_full_version` or `python_version` in `Pipfile.lock`, then `Pipfile` (pipenv projects) | `python_version = "3.12"` |
+| 5 | `requires-python` in `uv.lock` | `requires-python = ">=3.13"` |
+| 6 | `requires-python` in `pyproject.toml` | `requires-python = ">=3.12"` |
+| 7 | Release line of the last build | `3.12` |
+| 8 | Default | `3.15` |
 
 A `requires-python` range also stays on the release line of the last build while the range allows it. Otherwise it resolves to the newest supported line.
 
-The last build is read from the app's `:latest` image, so this needs `TAG_LATEST=true` and a pushed image. To move to another version, set it in `.python-version`.
+The last build is read from the app's `:latest` image, so this needs a pushed image and either `TAG_LATEST=true` or an `OUTPUT_IMAGE` tagged `:latest`. To move to another version, set it in `.python-version`.
 
 ## Build Process
 
@@ -107,9 +108,13 @@ ENV PATH="/app/.venv/bin:$PATH"
 | `poetry.lock` | poetry |
 | `pyproject.toml` (no lock) | pip |
 
+pipenv and poetry are installed at the newest release that supports your Python version.
+
+With pip on Python 3.12 and older, `setuptools` is added after the install when it is missing.
+
 ### Dependency Detection
 
-Lyngpacks automatically detects database and XML libraries from your dependency files and installs the required system packages:
+Lyngpacks automatically detects database and XML libraries from `requirements.txt` and the files it includes with `-r`, `Pipfile.lock` or `Pipfile`, `pyproject.toml` and `uv.lock`, and installs the required system packages:
 
 | Python Package | System Package |
 |---------------|---------------|
@@ -129,7 +134,21 @@ The following are removed from the final image:
 
 ### Django Support
 
-If `manage.py` is detected, `python manage.py collectstatic --noinput` is automatically run during the build.
+If Django is installed and a `manage.py` is found in the project root or up to two directories below it, `python manage.py collectstatic --noinput` is run during the build. A failure stops the build when `manage.py` is in the root, and is only reported when it is in a subdirectory.
+
+Set `DISABLE_COLLECTSTATIC=1` to skip this step. Setting `BUILD_COMMAND` replaces it.
+
+### Build Hooks
+
+`bin/pre_compile` runs before dependencies are installed, and `bin/post_compile` runs after the build. A hook that exits with an error stops the build. With `bin/pre_compile` present, dependencies are installed again on every source change.
+
+### NLTK Data
+
+When `nltk` is installed and `nltk.txt` lists corpora, one per line, they are downloaded during the build and are available at runtime.
+
+### Access Log
+
+The image sets `GUNICORN_CMD_ARGS="--access-logfile -"`, so gunicorn writes its access log to standard output. Set `GUNICORN_CMD_ARGS` on your app to change it.
 
 ## Run Command
 

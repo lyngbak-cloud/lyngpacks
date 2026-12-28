@@ -54,8 +54,9 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `PYTHON_VERSION` env var | `PYTHON_VERSION=3.12.0` |
 | 2 | `.python-version` file | `3.12.0` |
 | 3 | `runtime.txt` | `python-3.12.0` |
-| 4 | `uv.lock` `requires-python` | `requires-python = ">=3.13"` |
-| 5 | `pyproject.toml` `requires-python` | `requires-python = ">=3.12"` |
+| 4 | `Pipfile.lock`, then `Pipfile` (pipenv projects) | `python_version = "3.12"` |
+| 5 | `uv.lock` `requires-python` | `requires-python = ">=3.13"` |
+| 6 | `pyproject.toml` `requires-python` | `requires-python = ">=3.12"` |
 | - | Default | `3.15` |
 
 ### Go
@@ -166,7 +167,7 @@ These rules keep a range from moving an app onto a new version by surprise:
 
 - A range with only a lower bound, such as `>= 3.2` or `>=8.3`, stays within one major version: `>= 3.2` resolves to `3.4`, not `4.0`. Node.js is the exception, because each Node.js line is a major version.
 - For Ruby, when the `Gemfile` gives a range and `Gemfile.lock` records a `RUBY VERSION` inside it, that release line is used.
-- For Python, an app that was built before stays on its last release line while the range allows it.
+- For Python, an app that was built before stays on its last release line while the range allows it. An exclusion such as `!=3.12.*` skips that line.
 
 An exact version such as `22.11.0` is never changed. To keep a specific line, pin it in `.node-version`, `.python-version`, `.ruby-version` or `.php-version`.
 

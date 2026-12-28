@@ -16,6 +16,31 @@ python_get_images() {
   fi
 }
 
+python_requirement_files() {
+  local file="$1" seen="${2:-}" include
+  [ -f "$file" ] || return 0
+  file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
+  case "$seen" in *"|$file|"*) return 0 ;; esac
+  echo "$file"
+  sed -nE 's/^[[:space:]]*(-r|--requirement)[[:space:]=]*([^[:space:]#]+).*/\2/p' "$file" | while IFS= read -r include || [ -n "$include" ]; do
+    python_requirement_files "$(dirname "$file")/$include" "$seen|$file|"
+  done
+}
+
+python_requirement_names() {
+  local build_dir="$1" file
+  python_requirement_files "$build_dir/requirements.txt" | while IFS= read -r file; do
+    cat "$file"
+    echo
+  done
+  if [ -f "$build_dir/Pipfile.lock" ]; then
+    jq -r '.default // {} | keys[]' "$build_dir/Pipfile.lock" 2>/dev/null
+  elif [ -f "$build_dir/Pipfile" ]; then
+    cat "$build_dir/Pipfile"
+  fi
+  return 0
+}
+
 # Detect which runtime libraries are needed based on requirements
 # Sets: PYTHON_APT_PACKAGES
 python_detect_dependencies() {
@@ -26,13 +51,13 @@ python_detect_dependencies() {
   local needs_sqlite=false
   local needs_lxml=false
 
-  # Check requirements.txt
-  if [ -f "$build_dir/requirements.txt" ]; then
-    grep -qiE "psycopg|asyncpg|aiopg" "$build_dir/requirements.txt" && needs_libpq=true
-    grep -qiE "mysqlclient|pymysql|aiomysql" "$build_dir/requirements.txt" && needs_mysql=true
-    grep -qiE "aiosqlite" "$build_dir/requirements.txt" && needs_sqlite=true
-    grep -qiE "^lxml" "$build_dir/requirements.txt" && needs_lxml=true
-  fi
+  # Check requirements files, Pipfile.lock and Pipfile
+  local names
+  names=$(python_requirement_names "$build_dir")
+  grep -qiE "psycopg|asyncpg|aiopg" <<< "$names" && needs_libpq=true
+  grep -qiE "mysqlclient|pymysql|aiomysql" <<< "$names" && needs_mysql=true
+  grep -qiE "aiosqlite" <<< "$names" && needs_sqlite=true
+  grep -qiE "^lxml" <<< "$names" && needs_lxml=true
 
   # Check pyproject.toml (for uv/poetry projects)
   if [ -f "$build_dir/pyproject.toml" ]; then
@@ -64,9 +89,11 @@ python_is_uv_project() {
   [ -f "$build_dir/uv.lock" ]
 }
 
+PYTHON_EDITABLE_PATHS='s#(^|[^[:alnum:]_./-])/build(/|[^[:alnum:]_.-]|$)#\1/app\2#g'
 PYTHON_UV_VERSION="0.13.15"
 PYTHON_POETRY_VERSION="2.5.3"
 PYTHON_PIPENV_VERSION="2026.13.0"
+PYTHON_SETUPTOOLS_VERSION="70.3.0"
 
 python_package_manager() {
   local build_dir="$1"
@@ -111,6 +138,7 @@ python_generate_builder() {
   local pm full_source=false
   pm=$(python_package_manager "$build_dir")
   python_needs_full_source "$build_dir" "$pm" && full_source=true
+  [ -f "$build_dir/bin/pre_compile" ] && full_source=true
 
   # Cache mount prefix (only when BUILD_CACHE_DIR is set for persistent storage)
   local pip_mount="" mount_prefix="" cache_cleanup=""
@@ -158,10 +186,11 @@ RUN ${pip_mount}python -m venv /opt/venv \\
 EOF
     case "$pm" in
       pip)
-        install="pip install -r requirements.txt"
+        install="pip install -r requirements.txt \\
+    && { python -c 'import sys; from importlib.util import find_spec; sys.exit(sys.version_info < (3, 13) and find_spec(\"setuptools\") is None)' || pip install setuptools==${PYTHON_SETUPTOOLS_VERSION}; }"
         ;;
       pipenv)
-        echo "RUN ${pip_mount}python -m venv /opt/pipenv && /opt/pipenv/bin/pip install pipenv==${PYTHON_PIPENV_VERSION}${cache_cleanup}" >> "$dockerfile"
+        echo "RUN ${pip_mount}python -m venv /opt/pipenv && /opt/pipenv/bin/pip install 'pipenv<=${PYTHON_PIPENV_VERSION}'${cache_cleanup}" >> "$dockerfile"
         if [ -f "$build_dir/Pipfile.lock" ]; then
           install="/opt/pipenv/bin/pipenv install --deploy"
         else
@@ -169,8 +198,8 @@ EOF
         fi
         ;;
       poetry)
-        echo "RUN ${pip_mount}python -m venv /opt/poetry && /opt/poetry/bin/pip install poetry==${PYTHON_POETRY_VERSION}${cache_cleanup}" >> "$dockerfile"
-        install="/opt/poetry/bin/poetry sync --only main --no-interaction --no-ansi"
+        echo "RUN ${pip_mount}python -m venv /opt/poetry && /opt/poetry/bin/pip install 'poetry<=${PYTHON_POETRY_VERSION}'${cache_cleanup}" >> "$dockerfile"
+        install="/opt/poetry/bin/poetry install --only main --no-interaction --no-ansi"
         if [ "$full_source" = false ]; then
           finish="${install}"
           install="${install} --no-root"
@@ -185,6 +214,9 @@ EOF
   # Python-optimized layer caching: copy requirements first, pip install, then copy rest
   if [ "$full_source" = true ]; then
     echo "COPY . ." >> "$dockerfile"
+    if [ -f "$build_dir/bin/pre_compile" ]; then
+      echo "RUN ${activate}chmod +x bin/pre_compile && bin/pre_compile" >> "$dockerfile"
+    fi
   else
     echo "# Copy dependency files first for layer caching (pip install cached if requirements unchanged)" >> "$dockerfile"
     echo "COPY requirements.txt* pyproject.toml* poetry.lock* Pipfile* uv.lock* ./" >> "$dockerfile"
@@ -206,8 +238,22 @@ EOF
   if [ -n "$build_command" ]; then
     step="${build_command}"
   else
-    step="if [ -f manage.py ] && [ \"\${DISABLE_COLLECTSTATIC:-0}\" = 0 ] && ${venv}/bin/python -c 'import django' 2>/dev/null; then ${venv}/bin/python manage.py collectstatic --noinput; fi"
+    step="manage=\$(for file in manage.py */manage.py */*/manage.py; do if [ -f \"\$file\" ]; then echo \"\$file\"; break; fi; done) \\
+    && if [ -n \"\$manage\" ] && [ \"\${DISABLE_COLLECTSTATIC:-0}\" = 0 ] && ${venv}/bin/python -c 'import django' 2>/dev/null; then \\
+         PYTHONPATH=\"\${PYTHONPATH:-.}\" ${venv}/bin/python \"\$manage\" collectstatic --noinput \\
+         || { echo \"\$manage collectstatic failed. Fix the error above, or set DISABLE_COLLECTSTATIC=1 to skip it.\" >&2; [ \"\$manage\" != manage.py ]; }; \\
+       fi"
   fi
+  if grep -q '[^[:space:]]' "$build_dir/nltk.txt" 2>/dev/null; then
+    step="if ${venv}/bin/python -c 'import nltk' 2>/dev/null; then ${venv}/bin/python -m nltk.downloader -d ${venv}/nltk_data \$(tr -d '\\r' < nltk.txt); fi \\
+    && ${step}"
+  fi
+  if [ -f "$build_dir/bin/post_compile" ]; then
+    step="${step} \\
+    && chmod +x bin/post_compile && PATH=\"${venv}/bin:\$PATH\" bin/post_compile"
+  fi
+  step="${step} \\
+    && find ${venv}/lib/python*/site-packages -maxdepth 1 -type f \\( -name '*.pth' -o -name '*editable*.py' \\) -exec sed -i -E '${PYTHON_EDITABLE_PATHS}' {} +"
   local run_mount=""
   if [ -n "$finish" ]; then
     step="${finish} \\
@@ -283,6 +329,7 @@ ENV LANG=en_US.UTF-8
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPATH=/app
 ENV FORWARDED_ALLOW_IPS=*
+ENV GUNICORN_CMD_ARGS="--access-logfile -"
 EOF
 }
 
