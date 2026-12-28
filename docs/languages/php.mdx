@@ -18,6 +18,7 @@ PHP version is resolved in the following priority order:
 |--------|---------|
 | `.php-version` | `8.3` |
 | `composer.json` (`require.php`) | `"php": ">=8.3"` |
+| `composer.lock` (`require.php` of the locked packages) | `"php": "~8.3.0"` |
 | Default | `8.5` |
 
 Version constraints from `composer.json` (e.g., `>=8.3`, `^8.4`) resolve to the newest supported version that also satisfies every package in `composer.lock`. For example, `^8.2` resolves to `8.4` when a locked package requires `<8.5.0`. Packages in `packages-dev` are not considered, because they are not installed. If no version fits every package, the constraint in `composer.json` decides and the build prints a warning.
@@ -71,6 +72,14 @@ Extensions required with the `ext-` prefix by `composer.json` or by a package in
 }
 ```
 
+### Composer
+
+Commit `composer.lock`. Without it the build prints a warning and installs the newest versions `composer.json` allows.
+
+To install private GitHub packages, set `COMPOSER_GITHUB_OAUTH_TOKEN` or `COMPOSER_AUTH`. The token is passed to `composer install` in the build stage and is not written to the final image. If both are set, `COMPOSER_AUTH` is used.
+
+Apps that use `cweagans/composer-patches` or `path` repositories install their dependencies after the full source is copied, so a source change runs the install again.
+
 ### Web Root Detection
 
 Lyngpacks automatically detects the web root directory by checking for these directories (in order):
@@ -81,6 +90,8 @@ Lyngpacks automatically detects the web root directory by checking for these dir
 4. `www/`
 5. `.` (project root, fallback)
 
+When the project root has its own `index.php`, a directory is used only if it also contains an `index.php`.
+
 ## Run Command
 
 The default run command serves the web root with FrankenPHP:
@@ -90,12 +101,16 @@ frankenphp php-server --listen :$PORT -r public
 ```
 
 Override with `RUN_COMMAND` or a `Procfile`:
-When the project root has its own `index.php`, a directory is used only if it also contains an `index.php`.
-
 
 ```text
 web: frankenphp php-server --listen :$PORT -r public
 ```
+
+Heroku web commands such as `heroku-php-apache2 public/` and `vendor/bin/heroku-php-nginx -C nginx.conf public/` are translated to FrankenPHP with the same document root. Custom Apache, Nginx, PHP-FPM and `php.ini` files are ignored with a warning.
+
+<Note>
+`.htaccess` files have no effect. Requests that match no file go to `index.php`. Move other rules, such as redirects or access restrictions, into the application.
+</Note>
 
 ### PHP Configuration
 
@@ -106,15 +121,11 @@ Production PHP settings are written to `$PHP_INI_DIR/conf.d/zz-lyngpacks.ini` an
 | `memory_limit` | `256M` |
 | `max_execution_time` | `30` |
 | `upload_max_filesize` | `32M` |
-Heroku web commands such as `heroku-php-apache2 public/` and `vendor/bin/heroku-php-nginx -C nginx.conf public/` are translated to FrankenPHP with the same document root. Custom Apache, Nginx, PHP-FPM and `php.ini` files are ignored with a warning.
-
-<Note>
-`.htaccess` files have no effect. Requests that match no file go to `index.php`. Move other rules, such as redirects or access restrictions, into the application.
-</Note>
-
 | `opcache.enable` | `1` |
 | `display_errors` | `Off` |
+| `error_reporting` | `32767` (all errors) |
 | `session.cookie_secure` | `1` |
+| `session.cookie_samesite` | `Lax` |
 
 These can be overridden at runtime by setting the corresponding `PHP_INI_*` environment variable (e.g., `PHP_INI_MEMORY_LIMIT=512M`). `PHP_INI_ERROR_REPORTING` must be a number: PHP does not evaluate constants such as `E_ALL` in environment variables.
 
@@ -131,9 +142,7 @@ Dependencies are cached by copying `composer.json` and `composer.lock` before th
 | Lockfile change | Runs |
 
 ### BUILD_CACHE_DIR
-| `error_reporting` | `32767` (all errors) |
 
-| `session.cookie_samesite` | `Lax` |
 When `BUILD_CACHE_DIR` is set, Composer packages are cached at:
 
 | Cache Path | Contents |

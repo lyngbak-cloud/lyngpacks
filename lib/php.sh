@@ -105,6 +105,19 @@ php_has_path_repositories() {
   [ "$(jq '[.repositories // [] | .[] | objects | select(.type == "path")] | length' "$1/composer.json" 2>/dev/null)" -gt 0 ] 2>/dev/null
 }
 
+php_uses_composer_patches() {
+  [ -f "$1/patches.json" ] || jq -e '.extra | objects | has("patches") or has("patches-file") or has("composer-patches")' "$1/composer.json" >/dev/null 2>&1
+}
+
+php_composer_auth() {
+  case " ${BUILD_ARGS[*]} " in
+    *" COMPOSER_AUTH="*) return ;;
+    *" COMPOSER_GITHUB_OAUTH_TOKEN="*) ;;
+    *) [ -n "$COMPOSER_GITHUB_OAUTH_TOKEN" ] && [ -z "$COMPOSER_AUTH" ] || return 0 ;;
+  esac
+  printf '%s' 'COMPOSER_AUTH="{\"github-oauth\":{\"github.com\":\"$COMPOSER_GITHUB_OAUTH_TOKEN\"}}" '
+}
+
 php_secondary_nodejs() {
   local build_dir="$1"
   local bp_lang
@@ -121,7 +134,11 @@ php_generate_composer_install() {
   local build_command="$3"
   local composer_image="composer:2"
   local cache_mount=""
-  local cache_env="COMPOSER_CACHE_DIR=/tmp/composer-cache "
+  local cache_env="COMPOSER_CACHE_DIR=/tmp/composer-cache $(php_composer_auth)"
+
+  if [ ! -f "$build_dir/composer.lock" ] && jq -e '.require | objects | length > 0' "$build_dir/composer.json" >/dev/null 2>&1; then
+    warning "No composer.lock found. Dependency versions can change with every build. Run 'composer update' and commit composer.lock."
+  fi
 
   if [ -n "$REGISTRY_MIRROR" ] && declare -F rewrite_image >/dev/null; then
     composer_image=$(rewrite_image "$composer_image")
@@ -136,7 +153,7 @@ php_generate_composer_install() {
 COPY --from=${composer_image} /usr/bin/composer /usr/local/bin/composer
 EOF
 
-  if ! php_has_path_repositories "$build_dir"; then
+  if ! php_has_path_repositories "$build_dir" && ! php_uses_composer_patches "$build_dir"; then
     cat >> "$dockerfile" <<EOF
 
 COPY composer.json composer.lock* ./
