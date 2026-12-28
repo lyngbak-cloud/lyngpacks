@@ -54,6 +54,7 @@ echo '{"require":{"php":">=8.2"}}' > "$TMP/plain/composer.json"
 php_generate_builder "$TMP/builder" "$TMP/ext" "" 2>/dev/null
 assert "builder installs ext-* with install-php-extensions" 'grep -q "install-php-extensions" "$TMP/builder" && ! grep -q "docker-php-ext-install" "$TMP/builder"'
 
+source "$ROOT_DIR/lib/nodejs.sh"
 source "$ROOT_DIR/lib/buildpacks.sh"
 get_cache_id() { echo "cache-$1"; }
 
