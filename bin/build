@@ -1199,6 +1199,9 @@ fi
 
 # Get version for building with official image
 VERSION=$(detect_app_version "$LANG_NORMALIZED" "$EFFECTIVE_SOURCE_DIR")
+if [ "$LANG_NORMALIZED" = "ruby" ] && [ -z "$VERSION" ]; then
+  handle_build_failure 1 "Cannot determine a supported Ruby version"
+fi
 
 # Show detected buildpacks
 if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ]; then
@@ -2006,6 +2009,10 @@ case "$LANG_NORMALIZED" in
     ;;
   ruby)
     BUNDLER_VERSION=$(ruby_get_bundler_version "$EFFECTIVE_SOURCE_DIR")
+    if [ -z "$SECRET_KEY_BASE" ]; then
+      SECRET_KEY_BASE=$(ruby_previous_secret_key_base)
+      BUILD_VAR_VALUES+=("$SECRET_KEY_BASE")
+    fi
     ruby_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER" "$BUNDLE_WITHOUT" "$SECRET_KEY_BASE" "$BUNDLER_VERSION"
     ;;
   php)
