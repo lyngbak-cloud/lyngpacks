@@ -88,6 +88,18 @@ if [ -z "${PUSH_IMAGE:-}" ]; then
   fi
 fi
 
+import_build_options() {
+  local entry name
+  while IFS= read -r -d '' entry; do
+    name="${entry%%=*}"
+    [ -n "${!name}" ] || export "$name=${entry#*=}"
+  done < <(echo "$BUILD_VARS" | jq -j '
+    to_entries[] | .key |= ltrimstr("BUILD_VAR_") |
+    select(.key | test("^(GOVERSION|GO_(INSTALL_PACKAGE_SPEC|LINKER_SYMBOL|LINKER_VALUE|INSTALL_TOOLS_IN_IMAGE|SETUP_GOPATH_IN_IMAGE|BUILD_FLAGS)|SBT_(TASKS|PRE_TASKS|PROJECT|CLEAN|OPTS|AT_RUNTIME)|KEEP_SBT_CACHE|LEIN_(VERSION|BUILD_TASK|INCLUDE_IN_SLUG)|GRADLE_TASK|MAVEN_(CUSTOM_GOALS|CUSTOM_OPTS|SETTINGS_PATH|SETTINGS_URL))$")) |
+    "\(.key)=\(.value)\u0000"' 2>/dev/null)
+}
+import_build_options
+
 # Go-specific environment variables
 GO_INSTALL_PACKAGE_SPEC=${GO_INSTALL_PACKAGE_SPEC:-""}  # Go packages to install (e.g., "./cmd/...")
 GO_LINKER_SYMBOL=${GO_LINKER_SYMBOL:-""}  # Linker symbol for -ldflags (e.g., "main.version")
