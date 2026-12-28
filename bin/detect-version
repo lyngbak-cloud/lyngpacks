@@ -276,30 +276,81 @@ detect_bun_version() {
 }
 
 # Detect Ruby version
+ruby_unsupported_engine() {
+  echo "Ruby engine '$1' is not supported. Use standard Ruby (MRI) or build with a Dockerfile." >&2
+  exit 1
+}
+
+ruby_version_file() {
+  sed -E 's/#.*//; s/@.*//; s/^[[:space:]]*ruby[[:space:]-]+//' "$1" 2>/dev/null | tr -d ' \t\r' | grep -E '^[0-9]' | head -1
+}
+
+ruby_gemfile_requirement() {
+  local line file
+  line=$(sed -E "s/#.*//; s/[[:space:]]+$//" "$BUILD_DIR/Gemfile" 2>/dev/null | grep -E "^[[:space:]]*ruby([[:space:](]|$)")
+  [ -n "$line" ] || return 0
+  if [ "$(echo "$line" | wc -l)" -gt 1 ]; then
+    echo "unknown"
+    return 0
+  fi
+  if echo "$line" | grep -qE "engine(:|['\"]?[[:space:]]*=>)[[:space:]]*['\":]*(jruby|truffleruby)"; then
+    ruby_unsupported_engine "$(echo "$line" | grep -oE 'jruby|truffleruby' | head -1)"
+  fi
+  line=$(echo "$line" | sed -E 's/^[[:space:]]*ruby[[:space:](]*//; s/,[[:space:]]*:?(engine|patchlevel).*//')
+  file=$(echo "$line" | sed -nE "s/^(file:|:file[[:space:]]*=>)[[:space:]]*['\"]([^'\"]+)['\"].*/\2/p")
+  case "$line" in *.ruby-version*) file=".ruby-version" ;; esac
+  if [ -n "$file" ]; then
+    line=$(ruby_version_file "$BUILD_DIR/$file")
+    echo "${line:-unknown}"
+    return 0
+  fi
+  case "$line" in
+    \'*|\"*|\[*) echo "$line" | tr -d "'\"[])" | sed -E 's/^=+[[:space:]]*//' ;;
+    *) echo "unknown" ;;
+  esac
+}
+
 detect_ruby_version() {
-  local version=""
+  local version="" requirement="" locked="" pinned="" engine
 
   # Check RUBY_VERSION environment variable first
   if [ -n "$RUBY_VERSION" ]; then
-    version="$RUBY_VERSION"
-  # Check .ruby-version
-  elif [ -f "$BUILD_DIR/.ruby-version" ]; then
-    version=$(grep -v '^#' "$BUILD_DIR/.ruby-version" | grep -v '^$' | head -1 | tr -d '[:space:]')
-  # Check Gemfile
-  elif [ -f "$BUILD_DIR/Gemfile" ]; then
-    local ruby_file=$(grep -E "^ruby[[:space:]]+file:" "$BUILD_DIR/Gemfile" | \
-      sed -E "s/.*file:[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | head -1)
-    if [ -n "$ruby_file" ]; then
-      if [ -f "$BUILD_DIR/$ruby_file" ]; then
-        version=$(grep -E '^(ruby[[:space:]-]+)?[0-9]' "$BUILD_DIR/$ruby_file" | head -1 | \
-          sed -E 's/^ruby[[:space:]-]+//' | \
-          tr -d '[:space:]')
-      fi
-    else
-      version=$(grep -E "^ruby" "$BUILD_DIR/Gemfile" | \
-        sed -E "s/ruby[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | \
-        tr -d '[:space:]')
+    normalize_version_constraint "${RUBY_VERSION#ruby-}" "ruby"
+    return 0
+  fi
+
+  engine=$(grep -A1 '^RUBY VERSION' "$BUILD_DIR/Gemfile.lock" 2>/dev/null | sed -nE 's/.*\((jruby|truffleruby) .*/\1/p')
+  if [ -z "$engine" ]; then
+    engine=$(sed -nE 's/^[[:space:]]*(jruby|truffleruby)-.*/\1/p' "$BUILD_DIR/.ruby-version" 2>/dev/null | head -1)
+  fi
+  [ -z "$engine" ] || ruby_unsupported_engine "$engine"
+
+  requirement=$(ruby_gemfile_requirement) || exit 1
+  pinned=$(ruby_version_file "$BUILD_DIR/.ruby-version")
+
+  locked=$(grep -A1 '^RUBY VERSION' "$BUILD_DIR/Gemfile.lock" 2>/dev/null | tr -d '\r' | \
+    sed -nE 's/^[[:space:]]*ruby ([0-9]+\.[0-9]+\.[0-9]+)(p[0-9]+)?$/\1/p')
+  if [ -n "$locked" ]; then
+    if [ "$requirement" = "unknown" ] || [ "$requirement" = "$locked" ]; then
+      echo "$locked"
+      return 0
     fi
+    if { [ -z "$requirement" ] || echo "$requirement" | grep -qE '[<>~^=,]'; } && line_satisfies "ruby" "${locked%.*}" "$requirement"; then
+      if [ "${pinned%.*}" = "${locked%.*}" ] && [ "${pinned##*.}" -ge "${locked##*.}" ] 2>/dev/null; then
+        echo "$pinned"
+      else
+        echo "${locked%.*}"
+      fi
+      return 0
+    fi
+  fi
+
+  if [ -n "$pinned" ]; then
+    version="$pinned"
+  elif [ "$requirement" = "unknown" ]; then
+    version=$(sed 's/#.*//' "$BUILD_DIR/Gemfile" | grep -E "^[[:space:]]*ruby[[:space:](]" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+  else
+    version="$requirement"
   fi
 
   # Default version if nothing specified
@@ -308,24 +359,8 @@ detect_ruby_version() {
     return 0
   fi
 
-  # Strip 'ruby-' prefix if present (e.g., "ruby-3.2.0" -> "3.2.0")
-  version=$(echo "$version" | sed 's/^ruby-//')
-
   # Normalize version constraints to Docker-compatible versions
-  if [ -z "$RUBY_VERSION" ] && [ ! -f "$BUILD_DIR/.ruby-version" ] && [ -f "$BUILD_DIR/Gemfile.lock" ] \
-     && echo "$version" | grep -qE '[<>~^=]'; then
-    local locked_line
-    locked_line=$(grep -A1 '^RUBY VERSION' "$BUILD_DIR/Gemfile.lock" | tail -1 | \
-      sed -nE 's/^[[:space:]]*ruby ([0-9]+\.[0-9]+)\.[0-9]+.*/\1/p')
-    if [ -n "$locked_line" ] && line_satisfies "ruby" "$locked_line" "$version"; then
-      echo "$locked_line"
-      return 0
-    fi
-  fi
-
-  version=$(normalize_version_constraint "$version" "ruby")
-
-  echo "$version"
+  normalize_version_constraint "$version" "ruby"
   return 0
 }
 

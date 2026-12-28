@@ -129,8 +129,11 @@ test_version_exact() {
   if [ -n "$6" ]; then
     printf '%b' "$7" > "$dir/$6"
   fi
+  if [ -n "$8" ]; then
+    printf '%b' "$9" > "$dir/$8"
+  fi
 
-  output=$(LANGUAGE="$language" "$ROOT_DIR/bin/detect-version" "$dir" 2>&1)
+  output=$(LANGUAGE="$language" "$ROOT_DIR/bin/detect-version" "$dir" 2>&1) || true
 
   if [ "$output" = "$expected_version" ]; then
     echo -e "${GREEN}PASSED${NC}"
@@ -373,6 +376,19 @@ run_tests() {
   test_version_exact "Ruby range uses the lockfile Ruby line" "ruby" "3.3" "Gemfile" 'ruby ">= 3.2"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.6p108\n\nBUNDLED WITH\n   2.5.6\n'
   test_version_exact "Ruby lockfile outside the range is ignored" "ruby" "3.4" "Gemfile" 'ruby ">= 3.4"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.6p108\n\nBUNDLED WITH\n   2.5.6\n'
   test_version_exact "Ruby exact Gemfile version beats the lockfile" "ruby" "3.3.5" "Gemfile" 'ruby "3.3.5"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.4.4p34\n\nBUNDLED WITH\n   2.6.7\n'
+  test_version_exact "Ruby lockfile without a Gemfile version" "ruby" "3.3" "Gemfile" "gem 'rails'\n" "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.6p108\n\nBUNDLED WITH\n   2.5.6\n'
+  test_version_exact "Ruby lockfile when the Gemfile uses a constant" "ruby" "3.3.6" "Gemfile" 'V = "3.3.6"\nruby V\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.6p108\n\nBUNDLED WITH\n   2.5.6\n'
+  test_version_exact "Ruby lockfile for an unreadable version file" "ruby" "3.3.6" "Gemfile" 'ruby file: "mise.toml"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.6p108\n\nBUNDLED WITH\n   2.5.6\n'
+  test_version_exact "Ruby version in parentheses" "ruby" "3.3.6" "Gemfile" 'ruby("3.3.6")\n'
+  test_version_exact "Ruby indented version" "ruby" "3.3.6" "Gemfile" 'if true\n  ruby "3.3.6"\nend\n'
+  test_version_exact "Ruby version with an equals sign" "ruby" "3.3.6" "Gemfile" 'ruby "= 3.3.6"\n'
+  test_version_exact "Ruby two bounds" "ruby" "3.3" "Gemfile" 'ruby ">= 3.3", "< 3.4"\n'
+  test_version_exact "Ruby unreadable version falls back to the default" "ruby" "3.4.13" "Gemfile" 'ruby V\n'
+  test_version_exact "Ruby JRuby is rejected" "ruby" "Ruby engine 'jruby' is not supported. Use standard Ruby (MRI) or build with a Dockerfile." "Gemfile" 'ruby "3.1.4", engine: "jruby", engine_version: "9.4.9.0"\n'
+  test_version_exact "Ruby .ruby-version comment and gemset" "ruby" "3.3.6" ".ruby-version" 'ruby-3.3.6@app # prod\n'
+  test_version_exact "Ruby stale .ruby-version loses to the lockfile" "ruby" "3.4.1" "Gemfile" 'ruby "3.4.1"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.4.1p0\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.3.0\n'
+  test_version_exact "Ruby newer patch in .ruby-version is kept" "ruby" "3.3.8" "Gemfile" 'ruby ">= 3.2"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.3.6p108\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.3.8\n'
+  test_version_exact "Ruby stale lockfile loses to a .ruby-version the Gemfile requires" "ruby" "3.4.5" "Gemfile" 'ruby file: ".ruby-version"\n' "Gemfile.lock" 'GEM\n\nRUBY VERSION\n   ruby 3.4.1p0\n\nBUNDLED WITH\n   2.5.6\n' ".ruby-version" '3.4.5\n'
   test_version_exact "PHP open minimum stays in its major" "php" "8.4" "composer.json" '{"require":{"php":">=8.2"}}'
   test_version_exact "PHP explicit upper bound may cross a major" "php" "9.0" "composer.json" '{"require":{"php":">=8.2 <10"}}'
   test_version_exact "Python open minimum below every line picks the lowest major that has one" "python" "3.13" "pyproject.toml" '[project]\nrequires-python = ">=2.7"\n'
