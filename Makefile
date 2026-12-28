@@ -1,4 +1,4 @@
-.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-go-builder test-nodejs test-python test-go test-rust test-dotnet clean install test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder test-clojure-builder test-java-builder test-dotnet-builder test-elixir-builder test-python-builder test-previous-version
+.PHONY: help build build-alpine push push-alpine test test-detect test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-go-builder test-nodejs test-python test-go test-rust test-dotnet clean install test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder test-clojure-builder test-java-builder test-dotnet-builder test-elixir-builder test-python-builder test-previous-version test-hardened-images
 
 # Variables
 REGISTRY ?= lyngbak
@@ -104,6 +104,9 @@ test-python-builder:
 test-previous-version:
 	./test/test-previous-version.sh
 
+test-hardened-images:
+	./test/test-hardened-images.sh
+
 test-php:
 	@echo "Running PHP build tests..."
 	./test/test-php.sh
@@ -173,7 +176,7 @@ test-dotnet:
 		-e OUTPUT_IMAGE=test-dotnet:latest \
 		$(FULL_IMAGE)
 
-test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks test-go-builder test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder test-clojure-builder test-java-builder test-dotnet-builder test-elixir-builder test-python-builder test-previous-version
+test: test-detect test-generate-secret test-build-vars test-build-meta test-inject-env test-build-retry test-branding test-detect-ports test-php test-nodejs-builder test-buildpacks test-go-builder test-bun-deno-builder test-rust-builder test-kotlin-builder test-scala test-ruby-builder test-clojure-builder test-java-builder test-dotnet-builder test-elixir-builder test-python-builder test-previous-version test-hardened-images
 	@echo "All tests passed ✓"
 
 clean:

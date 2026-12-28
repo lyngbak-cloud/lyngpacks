@@ -1502,6 +1502,14 @@ if [ "$USE_DHI" = "true" ]; then
       if [ "$BUN_VERSION_OK" = "false" ]; then
         warning "Bun ${VERSION} not available in DHI, using 1.3.6 instead"
         VERSION="1.3.6"
+      elif [ "$BUN_MAJOR" -eq 1 ]; then
+        DHI_HOST="${DHI_MIRROR#https://}"
+        DHI_HOST="${DHI_HOST#http://}"
+        DHI_LOOKUP=$(docker buildx imagetools inspect "${DHI_HOST:-dhi.io}/bun:${VERSION}-dev" 2>&1 >/dev/null || true)
+        if grep -qi 'not found' <<< "$DHI_LOOKUP"; then
+          warning "Bun ${VERSION} not available in DHI, using the newest 1.x instead"
+          VERSION="1"
+        fi
       fi
 
       BUILD_IMAGE="dhi.io/bun:${VERSION}-dev"
@@ -2112,6 +2120,8 @@ if [ "$IS_DHI_IMAGE" = true ]; then
     DHI_WEB_PROCESS="python main.py"
   fi
 
+  DHI_WEB_PROCESS=$(echo "$DHI_WEB_PROCESS" | sed -E 's/\$\{PORT(:-[^}]*)?\}/5000/g; s/\$PORT([^A-Za-z0-9_]|$)/5000\1/g')
+
   # For Java/Kotlin DHI: use known jar location (builder copies jar to app.jar)
   # The glob pattern "target/*.jar" doesn't work in distroless (no shell)
   if [[ "$LANG_NORMALIZED" == "java" || "$LANG_NORMALIZED" == "kotlin" ]]; then
@@ -2126,7 +2136,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
   # - "./bin/<script>" -> "ruby bin/<script>" (shebang won't work)
   # - "bin/<script>" -> "ruby bin/<script>" (shebang won't work)
   if [[ "$LANG_NORMALIZED" == "ruby" ]]; then
-    DHI_WEB_PROCESS=$(echo "$DHI_WEB_PROCESS" | sed 's/\$PORT/5000/g; s/\$RACK_ENV/production/g')
+    DHI_WEB_PROCESS=$(echo "$DHI_WEB_PROCESS" | sed 's/\$RACK_ENV/production/g')
     # Transform shebang scripts to ruby command (keep bundle exec prefix if present)
     if [[ "$DHI_WEB_PROCESS" == "bundle exec ./bin/"* ]]; then
       DHI_WEB_PROCESS="bundle exec ruby ${DHI_WEB_PROCESS#bundle exec ./}"
