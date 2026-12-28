@@ -81,5 +81,11 @@ echo 'psycopg2' > "$TMP/app/requirements.txt"
 check "psycopg2 builds get a compiler and headers" 'RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libpq-dev \'
 check "psycopg2 apps get the Postgres library" 'COPY --from=builder /opt/runtime-libs/ /usr/lib/'
 
+app
+printf 'source "https://rubygems.org"\ngem "puma"\ngem "pg"\n' > "$TMP/app/Gemfile"
+echo 'run ->(env) { [200, {}, ["ok"]] }' > "$TMP/app/config.ru"
+check "Ruby collects what the Postgres library depends on" '    && for lib in $(ls /usr/lib/*/libpq.so.5 2>/dev/null); do \'
+check "Ruby apps get the collected libraries" 'COPY --from=builder /opt/runtime-libs/ /usr/lib/'
+
 echo "Results: $PASSED/$((PASSED + FAILED)) passed"
 [ "$FAILED" -eq 0 ]

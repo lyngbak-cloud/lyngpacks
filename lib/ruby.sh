@@ -153,6 +153,14 @@ RUN ${APT_EOL_FIX} \\
     && apt-get update && apt-get install -y --no-install-recommends build-essential git ${RUBY_APT_DEV_PACKAGES} ${RUBY_APT_PACKAGES} \\
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 EOF
+    local patterns=""
+    [ "$RUBY_NEEDS_LIBPQ" = true ] && patterns="$patterns libpq.so.5"
+    [ "$RUBY_NEEDS_MYSQL" = true ] && patterns="$patterns libmariadb.so.3"
+    [ "$RUBY_NEEDS_SQLITE" = true ] && patterns="$patterns libsqlite3.so.0"
+    [ "$RUBY_NEEDS_NOKOGIRI" = true ] && patterns="$patterns libxml2.so.* libxslt.so.1 libexslt.so.0"
+    [ "$RUBY_NEEDS_IMAGEMAGICK" = true ] && patterns="$patterns libMagick*.so.* libvips*.so.*"
+    [ "$RUBY_NEEDS_CURL" = true ] && patterns="$patterns libcurl.so.4"
+    [ -z "$patterns" ] || collect_shared_libraries $patterns >> "$dockerfile"
   else
     # Standard image: install build tools, git, and dev packages for native gems
     cat >> "$dockerfile" <<EOF
@@ -363,32 +371,11 @@ WORKDIR /app
 DOCKERFILE_FOOTER
 
     # Copy required shared libraries from builder (installed via apt-get in builder)
-    if [ "$RUBY_NEEDS_LIBPQ" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libpq.so* /usr/lib/
-EOF
-    fi
-    if [ "$RUBY_NEEDS_MYSQL" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libmariadb.so* /usr/lib/
-EOF
-    fi
-    if [ "$RUBY_NEEDS_SQLITE" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libsqlite3.so* /usr/lib/
-EOF
-    fi
-    if [ "$RUBY_NEEDS_NOKOGIRI" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libxml2.so* /usr/lib/
-COPY --from=builder /usr/lib/*/libxslt.so* /usr/lib/
-COPY --from=builder /usr/lib/*/libexslt.so* /usr/lib/
-EOF
+    if grep -q '/opt/runtime-libs' "$dockerfile"; then
+      echo "COPY --from=builder /opt/runtime-libs/ /usr/lib/" >> "$dockerfile"
     fi
     if [ "$RUBY_NEEDS_IMAGEMAGICK" = true ]; then
       cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libMagick*.so* /usr/lib/
-COPY --from=builder /usr/lib/*/libvips*.so* /usr/lib/
 COPY --from=builder /usr/lib/*/ImageMagick* /usr/lib/
 COPY --from=builder /etc/ImageMagick* /etc/
 EOF
