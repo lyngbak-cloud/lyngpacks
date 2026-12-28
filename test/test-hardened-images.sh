@@ -87,5 +87,34 @@ echo 'run ->(env) { [200, {}, ["ok"]] }' > "$TMP/app/config.ru"
 check "Ruby collects what the Postgres library depends on" '    && for lib in $(ls /usr/lib/*/libpq.so.5 2>/dev/null); do \'
 check "Ruby apps get the collected libraries" 'COPY --from=builder /opt/runtime-libs/ /usr/lib/'
 
+app
+echo 'uwsgi' > "$TMP/app/requirements.txt"
+check "a failed Python install is tried again with a compiler" '    && apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config \'
+sed -n '/^RUN .*pip install -r/,/[^\\]$/p' "$TMP/Dockerfile" | sed '1s/^RUN //' > "$TMP/install.sh"
+mkdir "$TMP/tools"
+for tool in pip apt-get python; do
+  printf '#!/bin/sh\necho "%s $1" >> "$CALLS"\n' "$tool" > "$TMP/tools/$tool"
+done
+echo '[ -e "$COMPILER" ]' >> "$TMP/tools/pip"
+echo 'if [ "$1" = install ]; then touch "$COMPILER"; fi' >> "$TMP/tools/apt-get"
+chmod +x "$TMP"/tools/*
+sed -i.bak -e 's#\. /opt/venv/bin/activate#true#' -e 's#rm -rf /[^ ]*#true#g' -e 's#command -v gcc#test -e "$COMPILER"#' "$TMP/install.sh"
+
+retry_case() {
+  local name="$1" expected="$2" compiler="$3"
+  rm -f "$TMP/calls" "$TMP/compiler"
+  [ "$compiler" = present ] && touch "$TMP/compiler"
+  CALLS="$TMP/calls" COMPILER="$TMP/compiler" PATH="$TMP/tools:$PATH" sh "$TMP/install.sh" > /dev/null 2>&1 || true
+  if [ "$(grep -v '^python' "$TMP/calls" | tr '\n' ' ')" = "$expected" ]; then
+    echo "PASSED $name"
+    PASSED=$((PASSED + 1))
+  else
+    echo "FAILED $name: $(tr '\n' ' ' < "$TMP/calls")"
+    FAILED=$((FAILED + 1))
+  fi
+}
+retry_case "the retry installs the compiler first" "pip install apt-get update apt-get install pip install " missing
+retry_case "no compiler is installed when the first install works" "pip install " present
+
 echo "Results: $PASSED/$((PASSED + FAILED)) passed"
 [ "$FAILED" -eq 0 ]
