@@ -32,13 +32,19 @@ php_get_images() {
   fi
 }
 
-# Detect PHP extensions from composer.json
+PHP_DEFAULT_EXTENSIONS="bz2 mysqli pdo_mysql pdo_pgsql pgsql sockets zip"
+
+# Detect PHP extensions from composer.json and composer.lock
 php_detect_extensions() {
   local build_dir="$1"
 
-  if [ -f "$build_dir/composer.json" ]; then
-    jq -r '.require // {} | keys[] | select(startswith("ext-")) | sub("ext-"; "")' "$build_dir/composer.json" 2>/dev/null | tr '\n' ' ' | xargs
-  fi
+  {
+    printf '%s\n' $PHP_DEFAULT_EXTENSIONS
+    jq -r '.require | objects | keys[] | select(startswith("ext-")) | sub("ext-"; "")' "$build_dir/composer.json" 2>/dev/null
+    jq -r '([.packages[]? | (.provide, .replace) | objects | keys[]]) as $provided
+      | .packages[]?.require | objects | keys[]
+      | select(startswith("ext-") and (IN($provided[]) | not)) | sub("ext-"; "")' "$build_dir/composer.lock" 2>/dev/null
+  } | tr '[:upper:]' '[:lower:]' | sort -u | tr '\n' ' ' | xargs
 }
 
 # Install the ext-* requirements the image lacks. Loaded modules are skipped,

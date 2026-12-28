@@ -57,7 +57,9 @@ COPY --from=builder --chown=1000:1000 /build /app
 
 ### PHP Extension Detection
 
-Extensions declared in `composer.json` under `require` with the `ext-` prefix are installed with `install-php-extensions` in both the build image and the runtime image, so they are there when the app runs. Extensions PHP already has, such as `json` or `zend-opcache`, are skipped:
+These extensions are always installed: `bz2`, `mysqli`, `pdo_mysql`, `pdo_pgsql`, `pgsql`, `sockets` and `zip`.
+
+Extensions required with the `ext-` prefix by `composer.json` or by a package in `composer.lock` are installed with `install-php-extensions` in both the build image and the runtime image, so they are there when the app runs. Extensions PHP already has, such as `json` or `zend-opcache`, are skipped:
 
 ```json
 {
