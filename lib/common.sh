@@ -292,12 +292,14 @@ previous_version() {
 
   case "$lang" in
     nodejs) env_name=NODE_VERSION ;;
+    deno) env_name=DENO_VERSION ;;
     python|ruby|php|java|dotnet) env_name="$(echo "$lang" | tr '[:lower:]' '[:upper:]')_VERSION" ;;
     *) env_name="" ;;
   esac
   if [ -n "$env_name" ]; then
     version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg name "$env_name=" '.Env // [] | map(select(startswith($name)))[0] // "" | ltrimstr($name)')
     case "$lang" in
+      deno) ;;
       nodejs|java) version=$(echo "$version" | sed -nE 's/^[^0-9]*([0-9]+).*/\1/p') ;;
       *) version=$(echo "$version" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p') ;;
     esac

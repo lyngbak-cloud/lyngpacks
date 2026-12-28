@@ -38,6 +38,8 @@ FAKE_IMAGE='{"config":{}}'; load_previous_image localhost:5000/ns/app
 assert "registry port is not a tag" 'grep -q "inspect localhost:5000/ns/app:latest " "$TMP/args"'
 image '{"linux/amd64":{"config":{"Env":["NODE_VERSION=22.16.0"]}},"unknown/unknown":{}}'
 assert "node major from an image index" '[ "$(previous_version node)" = 22 ]'
+image '{"config":{"Env":["DENO_VERSION=2.6.1"]}}'
+assert "deno keeps the full version" '[ "$(previous_version deno)" = 2.6.1 ]'
 image '{"config":{"Env":["JAVA_VERSION=jdk-21.0.6+7"]}}'
 assert "java major" '[ "$(previous_version java)" = 21 ]'
 image '{"config":{"Env":["DOTNET_VERSION=8.0.11"]}}'
