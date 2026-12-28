@@ -285,10 +285,6 @@ previous_version() {
   [ -n "$PREVIOUS_IMAGE_CONFIG" ] || return 0
 
   version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg label "com.miget.version.$lang" '.Labels[$label] // empty')
-  if [ -n "$version" ]; then
-    echo "$version"
-    return 0
-  fi
 
   case "$lang" in
     nodejs) env_name=NODE_VERSION ;;
@@ -297,22 +293,23 @@ previous_version() {
     *) env_name="" ;;
   esac
   if [ -n "$env_name" ]; then
-    version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg name "$env_name=" '.Env // [] | map(select(startswith($name)))[0] // "" | ltrimstr($name)')
+    [[ "$version" == *[0-9]* ]] || version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg name "$env_name=" '.Env // [] | map(select(startswith($name)))[0] // "" | ltrimstr($name)')
     case "$lang" in
       deno) ;;
-      nodejs|java) version=$(echo "$version" | sed -nE 's/^[^0-9]*([0-9]+).*/\1/p') ;;
+      nodejs|java) version=$(echo "$version" | sed -nE 's/^[^0-9]*(1\.)?([0-9]+).*/\2/p') ;;
       *) version=$(echo "$version" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p') ;;
     esac
-    if [ -n "$version" ]; then
-      echo "$version"
-      return 0
-    fi
+  fi
+  if [ -n "$version" ]; then
+    echo "$version"
+    return 0
   fi
 
   builder=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r '.Labels["com.miget.builder.version"] // empty')
   [[ "$builder" =~ ^0\.0\.([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -lt 331 ] || return 0
   case "$lang" in
     nodejs) echo "22" ;;
+    python) echo "3.12" ;;
     go) echo "1.25" ;;
     java) echo "21" ;;
     dotnet) echo "8.0" ;;

@@ -49,7 +49,15 @@ line_satisfies() {
       ">") [ "$upper" -gt "$value" ] || return 1 ;;
       "<") [ "$lower" -lt "$value" ] || return 1 ;;
       "<=") [ "$lower" -le "$value" ] || return 1 ;;
-      "!=") ;;
+      "!=")
+        case "$token" in *.[x*]) ;; *) continue ;; esac
+        if [ "$parts" -ge 2 ]; then
+          high=$((value + 1))
+        else
+          high=$(((10#$major + 1) * 1000))
+        fi
+        [ "$lower" -ge "$value" ] && [ "$lower" -lt "$high" ] && return 1
+        ;;
       *)
         low=$value
         case "$op" in
@@ -405,11 +413,24 @@ detect_python_version() {
 
   # Check runtime.txt
   if [ -f "$BUILD_DIR/runtime.txt" ]; then
-    version=$(cat "$BUILD_DIR/runtime.txt" | \
-      sed -E 's/python-([0-9.]+)/\1/' | \
+    version=$(sed -E 's/#.*//; s/python-([0-9.]+)/\1/' "$BUILD_DIR/runtime.txt" | \
       tr -d '[:space:]')
-    echo "$version"
-    return 0
+    if [ -n "$version" ]; then
+      echo "$version"
+      return 0
+    fi
+  fi
+
+  if [ -f "$BUILD_DIR/Pipfile" ] && [ ! -f "$BUILD_DIR/uv.lock" ] && [ ! -f "$BUILD_DIR/requirements.txt" ]; then
+    version=$(jq -r '._meta.requires | .python_full_version // .python_version // empty' "$BUILD_DIR/Pipfile.lock" 2>/dev/null || true)
+    if [ -z "$version" ]; then
+      version=$(sed -nE "s/^python_(full_)?version[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1\2/p" "$BUILD_DIR/Pipfile" | \
+        sort -r | head -1 | sed 's/^full_//')
+    fi
+    if echo "$version" | grep -qE '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+      echo "$version"
+      return 0
+    fi
   fi
 
   # Check uv.lock for requires-python (uv package manager)
