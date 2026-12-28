@@ -94,7 +94,7 @@ start_command() {
 }
 mkdir -p "$TMP/nested/src/Web" "$TMP/root" "$TMP/fsharp" "$TMP/mixed/Lib" "$TMP/mixed/Web"
 echo '<Project Sdk="Microsoft.NET.Sdk.Web"/>' > "$TMP/nested/src/Web/Web.csproj"
-assert "nested project starts in its publish directory" '[ "$(start_command "$TMP/nested")" = "cd src/Web/bin/publish; ./Web" ]'
+assert "nested project reads its content from the publish directory" '[ "$(start_command "$TMP/nested")" = "env ASPNETCORE_CONTENTROOT=/app/src/Web/bin/publish ./src/Web/bin/publish/Web" ]'
 echo '<Project Sdk="Microsoft.NET.Sdk.Web"/>' > "$TMP/root/App.csproj"
 assert "root project starts in the app directory" '[ "$(start_command "$TMP/root")" = "./bin/publish/App" ]'
 echo '<AssemblyName>server</AssemblyName>' > "$TMP/root/App.csproj"
@@ -107,7 +107,7 @@ echo '<Project Sdk="Microsoft.NET.Sdk.Web"/>' > "$TMP/fsharp/Api.fsproj"
 assert "F# project" '[ "$(start_command "$TMP/fsharp")" = "./bin/publish/Api" ]'
 echo '<Project Sdk="Microsoft.NET.Sdk"/>' > "$TMP/mixed/Lib/Lib.csproj"
 echo '<Project Sdk="Microsoft.NET.Sdk.Web"/>' > "$TMP/mixed/Web/Web.fsproj"
-assert "web project wins across languages" '[ "$(start_command "$TMP/mixed")" = "cd Web/bin/publish; ./Web" ]'
+assert "web project wins across languages" '[ "$(start_command "$TMP/mixed")" = "env ASPNETCORE_CONTENTROOT=/app/Web/bin/publish ./Web/bin/publish/Web" ]'
 
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"

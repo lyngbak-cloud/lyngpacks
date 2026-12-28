@@ -324,7 +324,7 @@ case "$LANG_NORMALIZED" in
       DOTNET_REL_DIR="${DOTNET_REL_DIR#$BUILD_DIR}"
       DOTNET_REL_DIR="${DOTNET_REL_DIR#/}"
       if [ -n "$DOTNET_REL_DIR" ]; then
-        DEFAULT_WEB_PROCESS="cd ${DOTNET_REL_DIR}/bin/publish; ./${DOTNET_PROJECT}"
+        DEFAULT_WEB_PROCESS="env ASPNETCORE_CONTENTROOT=/app/${DOTNET_REL_DIR}/bin/publish ./${DOTNET_REL_DIR}/bin/publish/${DOTNET_PROJECT}"
       else
         DEFAULT_WEB_PROCESS="./bin/publish/${DOTNET_PROJECT}"
       fi

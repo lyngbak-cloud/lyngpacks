@@ -2209,6 +2209,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
   # e.g., "cd Frontend/bin/publish/; ./Frontend --urls http://*:$PORT"
   # Note: dotnet CLI IS available in DHI aspnetcore images, so "dotnet app.dll" works
   DHI_EXTRA_WORKDIR=""
+  DHI_CONTENT_ROOT=""
   if [[ "$LANG_NORMALIZED" == ".net" || "$LANG_NORMALIZED" == "dotnet" || "$LANG_NORMALIZED" == "csharp" ]]; then
     # Handle "cd <dir>; <command>" pattern (shell not available)
     if [[ "$DHI_WEB_PROCESS" == "cd "* ]]; then
@@ -2217,6 +2218,10 @@ if [ "$IS_DHI_IMAGE" = true ]; then
       # Extract command after the cd (after ; or &&)
       DHI_WEB_PROCESS=$(echo "$DHI_WEB_PROCESS" | sed -E 's/^cd [^;&]+[;&]+[[:space:]]*//')
       DHI_EXTRA_WORKDIR="/app/$DHI_CD_DIR"
+    elif [[ "$DHI_WEB_PROCESS" == "env ASPNETCORE_CONTENTROOT="* ]]; then
+      DHI_WEB_PROCESS="${DHI_WEB_PROCESS#env }"
+      DHI_CONTENT_ROOT="${DHI_WEB_PROCESS%% *}"
+      DHI_WEB_PROCESS="${DHI_WEB_PROCESS#* }"
     fi
 
     # Strip --urls argument ($PORT not expanded without shell, use ASPNETCORE_HTTP_PORTS env var)
@@ -2242,6 +2247,10 @@ if [ "$IS_DHI_IMAGE" = true ]; then
 
 WORKDIR ${DHI_EXTRA_WORKDIR}
 DOCKERFILE_FOOTER
+  fi
+
+  if [ -n "$DHI_CONTENT_ROOT" ]; then
+    echo "ENV ${DHI_CONTENT_ROOT}" >> "$RUNTIME_DOCKERFILE"
   fi
 
   if [ "$USE_ENTRYPOINT" = true ]; then
