@@ -43,10 +43,13 @@ The JDK version used for compilation and runtime is read from:
 
 | Source | Example |
 |--------|---------|
+| `JAVA_VERSION` | `21` |
+| `.java-version` | `21` |
 | `system.properties` | `java.runtime.version=21` |
+| Last build | The JDK of the app's `latest` image |
 | Default | `25` |
 
-Supported Java versions: 8, 11, 17, 21, 25. Java 8 and 11 apps compile with JDK 17 and run on their own JRE. sbt itself comes from the version in `project/build.properties`.
+Supported Java versions: 8, 11, 17, 21, 25. Any other version builds with 25 and shows a warning. Java 8 and 11 apps compile with JDK 17 and run on their own JRE. sbt itself comes from the version in `project/build.properties`.
 
 ## Build Process
 
@@ -112,8 +115,10 @@ The default run command depends on the project type:
 | Project Type | Default Command |
 |-------------|----------------|
 | Standard (assembly) | `java -jar target/scala-*/app.jar` |
-| Play Framework | `target/universal/stage/bin/{app-name}` |
+| Play Framework | `target/universal/stage/bin/{app-name} -Dhttp.port=${PORT}` |
 | sbt-native-packager | `target/universal/stage/bin/{app-name}` |
+
+When no script is named after the project `name`, the first executable in `target/universal/stage/bin` of the project or a subproject is used.
 
 Override with `RUN_COMMAND` or a `Procfile`:
 
@@ -127,8 +132,10 @@ The following environment variables are set for production:
 
 | Variable | Value |
 |----------|-------|
-| `JAVA_OPTS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0` |
-| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8` |
+| `JAVA_OPTS` | `-Dfile.encoding=UTF-8` |
+| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0` |
+
+The JVM reads `JAVA_TOOL_OPTIONS` on its own, so the heap may use 60% of the container memory. Options on the command line, such as `-Xmx` or `$JAVA_OPTS`, take precedence. Setting `JAVA_TOOL_OPTIONS` yourself replaces the default.
 
 ## Caching
 
@@ -174,7 +181,7 @@ Scala uses a hybrid approach: the official `sbtscala` build image (which include
 
 - The build image is always the official sbtscala image (DHI does not provide sbt images).
 - Only the runtime stage uses DHI distroless Eclipse Temurin JRE.
-- Java version is read from `system.properties` (default: 25).
+- The JDK is chosen as described in Java Version (default: 25).
 - Runtime images are distroless (no shell).
 
 ### Example with DHI

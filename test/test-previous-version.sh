@@ -76,6 +76,16 @@ assert "undeclared app keeps its version" '[ "$(detect_app_version rust "$TMP/no
 assert "undeclared app is warned" 'warn_undeclared_version rust Rust 1.92.0 "$TMP/none" | grep "same version as the last build: 1.92.0" >/dev/null'
 assert "declared app uses its own version" '[ "$(detect_app_version rust "$TMP/pinned")" = 1.90.0 ]'
 assert "declared app is not warned" '[ -z "$(warn_undeclared_version rust Rust 1.90.0 "$TMP/pinned")" ]'
+image '{"config":{"Env":["JAVA_VERSION=jdk-21.0.6+7"]}}'
+mkdir -p "$TMP/target17" "$TMP/target25"
+echo '<maven.compiler.target>17</maven.compiler.target>' > "$TMP/target17/pom.xml"
+echo '<maven.compiler.target>25</maven.compiler.target>' > "$TMP/target25/pom.xml"
+for lang in java jdk kotlin-jdk; do
+  assert "last JDK kept: $lang" '[ "$(detect_app_version "$lang" "$TMP/none")" = 21 ]'
+done
+assert "compiler target does not lower the last JDK" '[ "$(detect_app_version java "$TMP/target17")" = 21 ]'
+assert "compiler target above the last JDK wins" '[ "$(detect_app_version java "$TMP/target25")" = 25 ]'
+assert "undeclared JDK is warned" 'warn_undeclared_version jdk Java 21 "$TMP/none" | grep "same version as the last build: 21" >/dev/null'
 PREVIOUS_IMAGE_CONFIG=""
 assert "new app uses the default" '[ "$(detect_app_version rust "$TMP/none")" = 1.100.1 ]'
 for lang in nodejs bun ruby python go php java dotnet rust elixir scala deno clojure kotlin; do

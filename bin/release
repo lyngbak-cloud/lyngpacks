@@ -15,6 +15,19 @@ source "$BUILDPACK_DIR/lib/php.sh"
 LANGUAGE="${RELEASE_LANGUAGE:-$(detect_language "$BUILD_DIR")}"
 LANG_NORMALIZED=$(echo "$LANGUAGE" | tr '[:upper:]' '[:lower:]' | sed 's/ .*//; s/(.*//;')
 
+jar_web_process() {
+  local output_dir="$1" jar_dir="$2" port_flag="" files
+  files=("$BUILD_DIR/pom.xml" "$BUILD_DIR/build.gradle" "$BUILD_DIR/build.gradle.kts" "$BUILD_DIR/gradle/libs.versions.toml")
+  if grep -qs "org.springframework.boot" "${files[@]}"; then
+    port_flag="-Dserver.port=\${SERVER_PORT:-\$PORT} "
+  elif grep -qs "io.quarkus" "${files[@]}"; then
+    port_flag="-Dquarkus.http.port=\${QUARKUS_HTTP_PORT:-\$PORT} "
+  elif grep -qs "io.micronaut" "${files[@]}"; then
+    port_flag="-Dmicronaut.server.port=\${MICRONAUT_SERVER_PORT:-\$PORT} "
+  fi
+  echo "java ${port_flag}-jar \$(ls ${output_dir}/quarkus-app/quarkus-run.jar 2>/dev/null || LC_ALL=C ls ${jar_dir}/*.jar | grep -vE '(-(plain|sources|javadoc|tests|test-fixtures)|/original-[^/]*)[.]jar\$' | head -1)"
+}
+
 # Get version
 VERSION=$(LANGUAGE="$LANG_NORMALIZED" "$BUILDPACK_DIR/bin/detect-version" "$BUILD_DIR")
 
@@ -213,10 +226,14 @@ case "$LANG_NORMALIZED" in
     DEFAULT_WEB_PROCESS="frankenphp php-server --listen :\$PORT -r $PHP_WEBROOT"
     ;;
   java)
-    DEFAULT_WEB_PROCESS="java -jar target/*.jar"
+    if [ -f "$BUILD_DIR/pom.xml" ]; then
+      DEFAULT_WEB_PROCESS=$(jar_web_process target target)
+    else
+      DEFAULT_WEB_PROCESS=$(jar_web_process build build/libs)
+    fi
     ;;
   kotlin)
-    DEFAULT_WEB_PROCESS="java -jar build/libs/*.jar"
+    DEFAULT_WEB_PROCESS=$(jar_web_process build build/libs)
     ;;
   scala)
     # Auto-detect app name from build.sbt for sbt-native-packager apps
@@ -225,10 +242,10 @@ case "$LANG_NORMALIZED" in
       # Extract name from build.sbt (e.g., name := "scala-getting-started")
       SCALA_APP_NAME=$(grep -E "^name\s*:=" "$BUILD_DIR/build.sbt" | sed 's/.*:=[[:space:]]*["'"'"']\{0,3\}\([^"'"'"']*\)["'"'"']\{0,3\}/\1/' | head -1)
     fi
-    if [ -n "$SCALA_APP_NAME" ]; then
-      DEFAULT_WEB_PROCESS="target/universal/stage/bin/${SCALA_APP_NAME}"
-    else
-      DEFAULT_WEB_PROCESS="target/universal/stage/bin/app"
+    [[ "$SCALA_APP_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || SCALA_APP_NAME="app"
+    DEFAULT_WEB_PROCESS="\$(ls target/universal/stage/bin/${SCALA_APP_NAME} 2>/dev/null || find . -path '*/target/*universal/stage/bin/*' -type f -perm -100 | sort | head -1)"
+    if grep -qsE "PlayScala|PlayJava|PlayService|play\.sbt\.Play" "$BUILD_DIR"/*.sbt; then
+      DEFAULT_WEB_PROCESS="$DEFAULT_WEB_PROCESS -Dhttp.port=\${PORT}"
     fi
     ;;
   clojure)

@@ -93,8 +93,11 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `JAVA_VERSION` env var | `JAVA_VERSION=21` |
 | 2 | `.java-version` file | `21` |
 | 3 | `system.properties` | `java.runtime.version=21` |
-| 4 | `pom.xml` properties | `<java.version>21</java.version>` |
-| - | Default | `25` |
+| 4 | Gradle toolchain | `JavaLanguageVersion.of(21)` |
+| 5 | `pom.xml` properties | `<java.version>21</java.version>` |
+| - | Default | `25`, or `21` with a Gradle Wrapper older than 9.1 |
+
+Kotlin, Scala and Clojure apps choose their JDK from the first three sources, and Kotlin also from the Gradle toolchain (`jvmToolchain(21)`). The JDK default for Kotlin is `21`. Only the major version is used. Without a declaration, the JDK of the last build is kept. See the [Java page](/languages/java) for `maven.compiler.target`.
 
 ### Kotlin
 

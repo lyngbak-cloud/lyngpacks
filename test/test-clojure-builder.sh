@@ -104,6 +104,21 @@ assert "LEIN_INCLUDE_IN_SLUG keeps sources" '! grep -q "src/" "$D/Dockerfile"'
 echo 'web: java -jar target/uberjar/leiningen-free.jar' > "$D/Procfile"
 assert "lein only matched as a command" '! clojure_needs_lein_at_runtime "$D"'
 
+D=$(project binbuild '')
+mkdir -p "$D/bin"
+echo 'clojure -T:build uber' > "$D/bin/build"
+USE_CACHE_MOUNTS=false clojure_generate_builder "$D/Dockerfile" "$D" "" >/dev/null
+assert "bin/build ignored when not executable" 'instructions "$D/Dockerfile" | grep -q "^RUN lein uberjar "'
+chmod +x "$D/bin/build"
+rm "$D/Dockerfile"
+USE_CACHE_MOUNTS=false clojure_generate_builder "$D/Dockerfile" "$D" "" >/dev/null
+assert "executable bin/build replaces lein" 'instructions "$D/Dockerfile" | grep -q "^RUN bin/build " && ! grep -q "lein uberjar" "$D/Dockerfile"'
+assert "Clojure CLI installed for bin/build" 'grep -q "download.clojure.org/install/linux-install" "$D/Dockerfile"'
+echo 'lein uberjar' > "$D/bin/build"
+rm "$D/Dockerfile"
+USE_CACHE_MOUNTS=false clojure_generate_builder "$D/Dockerfile" "$D" "" >/dev/null
+assert "no Clojure CLI when bin/build does not use it" '! grep -q "download.clojure.org" "$D/Dockerfile"'
+
 release_web() {
   "$ROOT_DIR/bin/release" "$1" | sed -n 's/^ *web: //p'
 }

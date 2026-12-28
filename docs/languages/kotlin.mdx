@@ -35,7 +35,11 @@ The JDK version used for compilation and runtime is read from:
 
 | Source | Example |
 |--------|---------|
+| `JAVA_VERSION` | `21` |
+| `.java-version` | `21` |
 | `system.properties` | `java.runtime.version=21` |
+| Gradle toolchain | `jvmToolchain(21)` |
+| Last build | The JDK of the app's `latest` image |
 | Default | `21` |
 
 ## Build Process
@@ -75,7 +79,7 @@ COPY --from=builder --chown=1000:1000 /build /app
 
 ### Gradle Task
 
-Like the Heroku Gradle buildpack, Lyngpacks runs `./gradlew stage` when your build defines a `stage` task. Otherwise it runs `./gradlew build -x check`. Set `BUILD_COMMAND` to run a different command.
+Like the Heroku Gradle buildpack, Lyngpacks runs `./gradlew stage` when your build defines a `stage` task. Otherwise it runs `./gradlew build -x check`. Set `GRADLE_TASK` to run other tasks, or `BUILD_COMMAND` to run a different command.
 
 ### Gradle Wrapper
 
@@ -86,8 +90,10 @@ If `gradlew` is present in the project root, Lyngpacks uses the Gradle Wrapper f
 The default run command for Kotlin applications:
 
 ```bash
-java -jar build/libs/*.jar
+java -jar build/libs/<app>.jar
 ```
+
+The command is chosen when the container starts: the first jar in the output directory that is not a `-plain`, `-sources`, `-javadoc`, `-tests` or `original-` jar, or `quarkus-app/quarkus-run.jar` for Quarkus. Spring Boot, Quarkus and Micronaut apps are started on `$PORT`, unless `SERVER_PORT`, `QUARKUS_HTTP_PORT` or `MICRONAUT_SERVER_PORT` is set.
 
 Override with `RUN_COMMAND` or a `Procfile`:
 
@@ -101,8 +107,10 @@ The following environment variables are set for production:
 
 | Variable | Value |
 |----------|-------|
-| `JAVA_OPTS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0` |
-| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8` |
+| `JAVA_OPTS` | `-Dfile.encoding=UTF-8` |
+| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0` |
+
+The JVM reads `JAVA_TOOL_OPTIONS` on its own, so the heap may use 60% of the container memory. Options on the command line, such as `-Xmx` or `$JAVA_OPTS`, take precedence. Setting `JAVA_TOOL_OPTIONS` yourself replaces the default.
 
 ## Caching
 
@@ -145,7 +153,7 @@ Docker Hardened Images are supported for Kotlin builds.
 
 ### DHI Notes
 
-- Java version is read from `system.properties` (`java.runtime.version`), defaulting to 21.
+- The JDK is chosen as described in Java Version, defaulting to 21.
 - Eclipse Temurin DHI JDK images include the JDK but Gradle must be available (via wrapper or system install).
 - Runtime images are distroless (no shell).
 - The `nonroot` user is used instead of the `miget` user.

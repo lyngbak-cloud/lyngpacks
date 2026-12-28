@@ -129,6 +129,7 @@ KNOWN_BUILDER_VARS=(
   "SBT_TASKS" "SBT_PRE_TASKS" "SBT_PROJECT" "SBT_CLEAN" "SBT_OPTS" "SBT_AT_RUNTIME" "KEEP_SBT_CACHE"
   # Clojure vars
   "LEIN_VERSION" "LEIN_BUILD_TASK" "LEIN_INCLUDE_IN_SLUG"
+  "GRADLE_TASK" "MAVEN_CUSTOM_GOALS" "MAVEN_CUSTOM_OPTS" "MAVEN_SETTINGS_PATH"
   # S3 cache vars
   "S3_CACHE_BUCKET" "S3_CACHE_ENDPOINT" "S3_CACHE_REGION"
   # AWS credentials (never expose)
@@ -1209,6 +1210,19 @@ case "$LANG_NORMALIZED" in
     ;;
 esac
 
+JDK_LANG=""
+JDK_VERSION=""
+case "$LANG_NORMALIZED" in
+  scala|clojure) JDK_LANG="jdk" ;;
+  kotlin) JDK_LANG="kotlin-jdk" ;;
+esac
+if [ -n "$JDK_LANG" ]; then
+  JDK_VERSION=$(detect_app_version "$JDK_LANG" "$EFFECTIVE_SOURCE_DIR")
+  if [ "$LANG_NORMALIZED" = "scala" ]; then
+    JDK_VERSION=$(scala_supported_jdk "$JDK_VERSION")
+  fi
+fi
+
 # Show detected buildpacks
 if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ]; then
   header "Using buildpacks"
@@ -1242,7 +1256,12 @@ warn_unsupported_version() {
 header "Resolving versions"
 info "$LANGUAGE $VERSION"
 warn_unsupported_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION"
-warn_undeclared_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION" "$EFFECTIVE_SOURCE_DIR"
+if [ -n "$JDK_LANG" ]; then
+  info "Java $JDK_VERSION"
+  warn_undeclared_version "$JDK_LANG" "Java" "$JDK_VERSION" "$EFFECTIVE_SOURCE_DIR"
+else
+  warn_undeclared_version "$LANG_NORMALIZED" "$LANGUAGE" "$VERSION" "$EFFECTIVE_SOURCE_DIR"
+fi
 for i in "${!ADDITIONAL_LANGS[@]}"; do
   info "${ADDITIONAL_LANGS[$i]} ${ADDITIONAL_VERSIONS[$i]}"
   warn_unsupported_version "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}"
@@ -1521,27 +1540,14 @@ if [ "$USE_DHI" = "true" ]; then
       php_get_images "$VERSION" false
       ;;
     java)
-      # Normalize Java version (1.8 -> 8, 1.11 -> 11, etc.)
-      JAVA_MAJOR=$(echo "$VERSION" | sed 's/^1\.//')
-      BUILD_IMAGE="dhi.io/eclipse-temurin:${JAVA_MAJOR}-jdk-dev"
-      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${JAVA_MAJOR}"
+      BUILD_IMAGE="dhi.io/eclipse-temurin:${VERSION}-jdk-dev"
+      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${VERSION}"
       ;;
     scala)
       # DHI runtime available for Scala (build uses official sbtscala which includes sbt)
       success "Build uses official sbtscala image (includes sbt), runtime uses Docker Hardened Image"
-      # Detect Java major version from system.properties
-      SCALA_JAVA_MAJOR="25"
-      if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
-        DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
-        if [ -n "$DETECTED_JAVA" ]; then
-          SCALA_JAVA_MAJOR=$(echo "$DETECTED_JAVA" | cut -d'.' -f1)
-        fi
-      fi
-      case "$SCALA_JAVA_MAJOR" in
-        17|21|25) SCALA_JDK_TAG="$SCALA_JAVA_MAJOR" ;;
-        8|11) SCALA_JDK_TAG="17" ;;
-        *)  SCALA_JDK_TAG="25"; SCALA_JAVA_MAJOR="25" ;;
-      esac
+      SCALA_JDK_TAG="$JDK_VERSION"
+      [ "$JDK_VERSION" -ge 17 ] || SCALA_JDK_TAG="17"
       # Detect sbt version from project/build.properties
       SCALA_SBT_VERSION="1.13.2"
       if [ -f "$EFFECTIVE_SOURCE_DIR/project/build.properties" ]; then
@@ -1553,20 +1559,11 @@ if [ "$USE_DHI" = "true" ]; then
       # Build: sbtscala official image (needs sbt tools)
       # Runtime: DHI eclipse-temurin distroless JRE
       BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${SCALA_JDK_TAG}_${SCALA_SBT_VERSION%%.*}.x"
-      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${SCALA_JAVA_MAJOR}"
+      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${JDK_VERSION}"
       ;;
     kotlin)
-      # Detect Java major version from system.properties
-      KOTLIN_JAVA_MAJOR="21"
-      if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
-        DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
-        if [ -n "$DETECTED_JAVA" ]; then
-          # Normalize (1.8 -> 8, 1.11 -> 11)
-          KOTLIN_JAVA_MAJOR=$(echo "$DETECTED_JAVA" | sed 's/^1\.//' | cut -d'.' -f1)
-        fi
-      fi
-      BUILD_IMAGE="dhi.io/eclipse-temurin:${KOTLIN_JAVA_MAJOR}-jdk-dev"
-      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${KOTLIN_JAVA_MAJOR}"
+      BUILD_IMAGE="dhi.io/eclipse-temurin:${JDK_VERSION}-jdk-dev"
+      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${JDK_VERSION}"
       ;;
     .net|dotnet|csharp)
       BUILD_IMAGE="dhi.io/dotnet:${VERSION}-sdk"
@@ -1575,18 +1572,10 @@ if [ "$USE_DHI" = "true" ]; then
     clojure)
       # DHI runtime available for Clojure (build uses official clojure image with lein)
       success "Build uses official clojure image (includes lein), runtime uses Docker Hardened Image"
-      # Detect Java major version from system.properties
-      CLOJURE_JAVA_MAJOR="25"
-      if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
-        DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
-        if [ -n "$DETECTED_JAVA" ]; then
-          CLOJURE_JAVA_MAJOR=$(echo "$DETECTED_JAVA" | cut -d'.' -f1)
-        fi
-      fi
       # Build: clojure official image (includes lein)
       # Runtime: DHI eclipse-temurin distroless JRE
-      BUILD_IMAGE="clojure:temurin-${CLOJURE_JAVA_MAJOR}-lein"
-      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${CLOJURE_JAVA_MAJOR}"
+      BUILD_IMAGE="clojure:temurin-${JDK_VERSION}-lein"
+      RUNTIME_IMAGE="dhi.io/eclipse-temurin:${JDK_VERSION}"
       ;;
     elixir)
       # DHI not available for Elixir, falling back to official images
@@ -1637,31 +1626,17 @@ else
       php_get_images "$VERSION" false
       ;;
     java)
-      # Normalize Java version (1.8 -> 8, 1.11 -> 11, etc.)
-      JAVA_MAJOR=$(echo "$VERSION" | sed 's/^1\.//')
       # Detect Maven vs Gradle
       if [ -f "$EFFECTIVE_SOURCE_DIR/build.gradle" ] || [ -f "$EFFECTIVE_SOURCE_DIR/build.gradle.kts" ]; then
-        BUILD_IMAGE="gradle:jdk${JAVA_MAJOR}"
+        BUILD_IMAGE="gradle:jdk${VERSION}"
       else
-        BUILD_IMAGE="maven:3-eclipse-temurin-${JAVA_MAJOR}"
+        BUILD_IMAGE="maven:3-eclipse-temurin-${VERSION}"
       fi
-      RUNTIME_IMAGE="eclipse-temurin:${JAVA_MAJOR}-jre"
+      RUNTIME_IMAGE="eclipse-temurin:${VERSION}-jre"
       ;;
     scala)
-      # Detect Java major version from system.properties
-      SCALA_JAVA_MAJOR="25"
-      if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
-        DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
-        if [ -n "$DETECTED_JAVA" ]; then
-          # Extract major version (e.g., "17" from "17" or "17.0.1")
-          SCALA_JAVA_MAJOR=$(echo "$DETECTED_JAVA" | cut -d'.' -f1)
-        fi
-      fi
-      case "$SCALA_JAVA_MAJOR" in
-        17|21|25) SCALA_JDK_TAG="$SCALA_JAVA_MAJOR" ;;
-        8|11) SCALA_JDK_TAG="17" ;;
-        *)  SCALA_JDK_TAG="25"; SCALA_JAVA_MAJOR="25" ;;
-      esac
+      SCALA_JDK_TAG="$JDK_VERSION"
+      [ "$JDK_VERSION" -ge 17 ] || SCALA_JDK_TAG="17"
       # Detect sbt version from project/build.properties
       SCALA_SBT_VERSION="1.13.2"
       if [ -f "$EFFECTIVE_SOURCE_DIR/project/build.properties" ]; then
@@ -1672,33 +1647,16 @@ else
       fi
       # Use sbtscala image - sbt will auto-download correct version from build.properties
       BUILD_IMAGE="sbtscala/scala-sbt:eclipse-temurin-${SCALA_JDK_TAG}_${SCALA_SBT_VERSION%%.*}.x"
-      RUNTIME_IMAGE="eclipse-temurin:${SCALA_JAVA_MAJOR}-jre"
+      RUNTIME_IMAGE="eclipse-temurin:${JDK_VERSION}-jre"
       ;;
     clojure)
-      # Detect Java major version from system.properties
-      CLOJURE_JAVA_MAJOR="25"
-      if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
-        DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
-        if [ -n "$DETECTED_JAVA" ]; then
-          CLOJURE_JAVA_MAJOR=$(echo "$DETECTED_JAVA" | cut -d'.' -f1)
-        fi
-      fi
       # Use clojure official image for build (includes lein)
-      BUILD_IMAGE="clojure:temurin-${CLOJURE_JAVA_MAJOR}-lein"
-      RUNTIME_IMAGE="eclipse-temurin:${CLOJURE_JAVA_MAJOR}-jre"
+      BUILD_IMAGE="clojure:temurin-${JDK_VERSION}-lein"
+      RUNTIME_IMAGE="eclipse-temurin:${JDK_VERSION}-jre"
       ;;
     kotlin)
-      # Detect Java major version from system.properties
-      KOTLIN_JAVA_MAJOR="21"
-      if [ -f "$EFFECTIVE_SOURCE_DIR/system.properties" ]; then
-        DETECTED_JAVA=$(grep -E "^java.runtime.version" "$EFFECTIVE_SOURCE_DIR/system.properties" | cut -d'=' -f2 | tr -d '[:space:]')
-        if [ -n "$DETECTED_JAVA" ]; then
-          # Normalize (1.8 -> 8, 1.11 -> 11)
-          KOTLIN_JAVA_MAJOR=$(echo "$DETECTED_JAVA" | sed 's/^1\.//' | cut -d'.' -f1)
-        fi
-      fi
-      BUILD_IMAGE="gradle:jdk${KOTLIN_JAVA_MAJOR}"
-      RUNTIME_IMAGE="eclipse-temurin:${KOTLIN_JAVA_MAJOR}-jre"
+      BUILD_IMAGE="gradle:jdk${JDK_VERSION}"
+      RUNTIME_IMAGE="eclipse-temurin:${JDK_VERSION}-jre"
       ;;
     .net|dotnet|csharp)
       BUILD_IMAGE="mcr.microsoft.com/dotnet/sdk:${VERSION}"
@@ -2045,6 +2003,12 @@ case "$LANG_NORMALIZED" in
   java)
     java_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
     ;;
+  kotlin)
+    kotlin_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
+    ;;
+  scala)
+    scala_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
+    ;;
   clojure)
     clojure_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER" "$EFFECTIVE_SOURCE_DIR"
     ;;
@@ -2108,7 +2072,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
   # The glob pattern "target/*.jar" doesn't work in distroless (no shell)
   if [[ "$LANG_NORMALIZED" == "java" || "$LANG_NORMALIZED" == "kotlin" ]]; then
     if [[ "$DHI_WEB_PROCESS" == *"*.jar"* ]]; then
-      DHI_WEB_PROCESS="java -jar app.jar"
+      DHI_WEB_PROCESS="java $(echo "$DHI_WEB_PROCESS" | sed -nE 's/^java (-D(server|quarkus\.http|micronaut\.server)\.port=)[^ ]+ .*/\15000 /p')-jar app.jar"
       info "Java DHI: Using app.jar (copied from build output)"
     fi
   fi
@@ -2146,7 +2110,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
   # For Scala DHI: convert sbt-native-packager script to direct java call
   # The script at target/universal/stage/bin/<app> is a bash script (won't work in distroless)
   # We need to call java directly with the classpath and main class
-  if [[ "$LANG_NORMALIZED" == "scala" ]] && [[ "$DHI_WEB_PROCESS" == "target/universal/stage/bin/"* ]]; then
+  if [[ "$LANG_NORMALIZED" == "scala" ]] && [[ "$DHI_WEB_PROCESS" == "target/universal/stage/bin/"* || "$DHI_WEB_PROCESS" == "\$(ls target/universal/stage/bin/"* ]]; then
     # Detect if Play Framework app
     IS_PLAY_APP=false
     if [ -f "$EFFECTIVE_SOURCE_DIR/build.sbt" ] && grep -q "PlayScala\|PlayJava\|play.sbt.Play" "$EFFECTIVE_SOURCE_DIR/build.sbt"; then
@@ -2371,6 +2335,7 @@ fi
 ensure_build_meta_json "$LANG_NORMALIZED"
 build_meta_label_flags "$BUILD_META_JSON"
 add_version_label "$LANG_NORMALIZED" "$VERSION"
+[ -z "$JDK_LANG" ] || add_version_label java "$JDK_VERSION"
 for i in "${!ADDITIONAL_LANGS[@]}"; do
   add_version_label "${ADDITIONAL_LANGS[$i]}" "${ADDITIONAL_VERSIONS[$i]}"
 done

@@ -88,6 +88,9 @@ assert "stage task used when defined" 'instructions "$TMP/stage" | grep -q "^RUN
 USE_CACHE_MOUNTS=false kotlin_generate_builder "$TMP/custom" "$P" "./gradlew shadowJar" "false" >/dev/null
 assert "BUILD_COMMAND wins" 'instructions "$TMP/custom" | grep -q "^RUN ./gradlew shadowJar "'
 
+GRADLE_TASK="shadowJar" USE_CACHE_MOUNTS=false kotlin_generate_builder "$TMP/task" "$P" "" "false" >/dev/null
+assert "GRADLE_TASK wins over stage" 'instructions "$TMP/task" | grep -q "^RUN ./gradlew shadowJar --no-daemon "'
+
 N="$TMP/nowrapper"
 mkdir -p "$N"
 touch "$N/build.gradle.kts"
