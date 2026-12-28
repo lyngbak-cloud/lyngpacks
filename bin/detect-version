@@ -83,6 +83,38 @@ group_is_open_ended() {
   ! echo "$tokens" | grep -qvE '^(>=|>|!=)'
 }
 
+node_line_tag() {
+  local line="$1" group="$2" token op ver minor patch cap best=-1 tag="$1"
+  while IFS= read -r token; do
+    op=$(echo "$token" | sed -E 's/^([^0-9v*x]*).*/\1/')
+    ver=$(echo "$token" | sed -E 's/^[^0-9v*x]*v?//; s/(\.[x*])+$//')
+    case "$op" in ">="|">"|"^"|"!=") continue ;; esac
+    [ "${ver%%.*}" = "$line" ] || continue
+    minor=$(echo "$ver" | cut -s -d. -f2)
+    patch=$(echo "$ver" | cut -s -d. -f3)
+    [ -n "$minor" ] || continue
+    case "$op" in
+      "~"*) patch="" ;;
+      "<")
+        if [ "${patch:-0}" -gt 0 ]; then
+          patch=$((patch - 1))
+        elif [ "$minor" -gt 0 ]; then
+          minor=$((minor - 1))
+          patch=""
+        else
+          continue
+        fi
+        ;;
+    esac
+    cap=$((minor * 1000 + ${patch:-999}))
+    if [ "$best" -lt 0 ] || [ "$cap" -lt "$best" ]; then
+      best=$cap
+      tag="$line.$minor${patch:+.$patch}"
+    fi
+  done <<< "$(constraint_tokens "$group")"
+  echo "$tag"
+}
+
 resolve_newest_line() {
   local lang="$1" constraint="$2"
   [ -f "$VERSIONS_FILE" ] || return 0
@@ -109,9 +141,17 @@ resolve_newest_line() {
       fi
       candidate="$line"
     done
+    if [ "$lang" = "nodejs" ]; then
+      line="${lines##*[!0-9]}"
+      while [ -z "$candidate" ] && [ "$line" -gt 0 ]; do
+        line=$((line - 1))
+        line_satisfies "$lang" "$line" "$group" && candidate="$line"
+      done
+    fi
     if [ -n "$candidate" ] && [ "$(version_number "$candidate")" -gt "$best_number" ]; then
       best="$candidate"
       best_number=$(version_number "$candidate")
+      [ "$lang" = "nodejs" ] && best=$(node_line_tag "$candidate" "$group")
     fi
   done <<< "$(echo "$constraint" | sed 's/||/|/g' | tr '|' '\n')"
   echo "$best"
@@ -218,6 +258,7 @@ detect_node_version() {
   # Check package.json engines field
   elif [ -f "$BUILD_DIR/package.json" ]; then
     version=$(jq -r '.engines.node // empty' "$BUILD_DIR/package.json" 2>/dev/null | \
+      sed -E 's/([0-9.x*]+)[[:space:]]+-[[:space:]]+/>=\1 <=/g' | \
       tr -d '[:space:]')
   fi
 
@@ -787,19 +828,6 @@ detect_deno_version() {
     version=$(grep -v '^#' "$BUILD_DIR/.dvmrc" | grep -v '^$' | head -1 | tr -d '[:space:]')
     echo "$version"
     return 0
-  fi
-
-  # Check deno.json for version hint
-  if [ -f "$BUILD_DIR/deno.json" ]; then
-    version=$(cat "$BUILD_DIR/deno.json" | \
-      grep -E '"version"[[:space:]]*:' | \
-      sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | \
-      tr -d '[:space:]')
-
-    if [ -n "$version" ]; then
-      echo "$version"
-      return 0
-    fi
   fi
 
   # Default version
