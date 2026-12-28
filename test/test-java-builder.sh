@@ -15,6 +15,7 @@ TESTS_FAILED=0
 
 source "$ROOT_DIR/lib/common.sh"
 source "$ROOT_DIR/lib/java.sh"
+source "$ROOT_DIR/lib/kotlin.sh"
 
 get_cache_id() {
   echo "app-$1"
@@ -113,6 +114,54 @@ gen "$N" false true "gradle shadowJar"
 assert "DHI without wrapper still installs gradle" 'grep -q "apt-get install -y --no-install-recommends gradle" "$N/Dockerfile.i"'
 assert "no wrapper step without gradlew" '! grep -q "gradlew" <(grep -v "rm -rf" "$N/Dockerfile.i")'
 assert "custom gradle command removes .gradle" 'grep -q "^RUN gradle shadowJar .*rm -rf .git .github .gitignore .gradle " "$N/Dockerfile.i"'
+
+T="$TMP/gradle-stage"
+mkdir -p "$T"
+touch "$T/gradlew"
+echo 'task stage(dependsOn: ["installDist"])' > "$T/build.gradle"
+gen "$T" false
+assert "stage task used when defined" 'grep -q "^RUN ./gradlew stage --no-daemon " "$T/Dockerfile.i"'
+GRADLE_TASK="bootJar -Pprod" gen "$T" false
+assert "GRADLE_TASK wins over stage" 'grep -q "^RUN ./gradlew bootJar -Pprod --no-daemon " "$T/Dockerfile.i"'
+GRADLE_TASK="bootJar" gen "$T" false false "./gradlew shadowJar"
+assert "BUILD_COMMAND wins over GRADLE_TASK" 'grep -q "^RUN ./gradlew shadowJar " "$T/Dockerfile.i"'
+
+MAVEN_CUSTOM_GOALS="clean install" MAVEN_CUSTOM_OPTS="-DskipTests -Pprod" gen "$M" false
+assert "MAVEN_CUSTOM_GOALS and MAVEN_CUSTOM_OPTS applied" 'grep -q "^RUN mvn clean install -DskipTests -Pprod -B " "$M/Dockerfile.i"'
+MAVEN_SETTINGS_PATH="./ci/settings.xml" gen "$M" false
+assert "MAVEN_SETTINGS_PATH copied before go-offline" '[ "$(line_of "$M/Dockerfile.i" "COPY --parents [\"ci/settings.xml\", \"./\"]")" -lt "$(line_of "$M/Dockerfile.i" "dependency:go-offline")" ]'
+assert "MAVEN_SETTINGS_PATH used by both maven runs" '[ "$(grep -c "^RUN mvn -s ./ci/settings.xml " "$M/Dockerfile.i")" -eq 2 ]'
+MAVEN_SETTINGS_URL="https://example.com/s.xml" gen "$M" false
+assert "MAVEN_SETTINGS_URL downloaded without its value in the Dockerfile" 'grep -qF "/tmp/settings.xml \"\$MAVEN_SETTINGS_URL\"" "$M/Dockerfile.i" && ! grep -q "example.com" "$M/Dockerfile.i" && [ "$(grep -c "^RUN mvn -s /tmp/settings.xml " "$M/Dockerfile.i")" -eq 2 ]'
+
+java_generate_runtime "$TMP/runtime" false ""
+assert "heap share reaches the JVM without JAVA_OPTS" 'grep -q "^ENV JAVA_TOOL_OPTIONS=.*-XX:MaxRAMPercentage=60.0" "$TMP/runtime"'
+
+release_web() {
+  RELEASE_LANGUAGE="$1" "$ROOT_DIR/bin/release" "$2" | sed -n 's/^ *web: //p'
+}
+run_web() {
+  local dir="$2" cmd
+  cmd=$(release_web "$1" "$dir")
+  (cd "$dir" && PORT=5000 sh -c "java() { echo \"\$*\"; }; $cmd")
+}
+
+R="$TMP/rel"
+mkdir -p "$R/spring/build/libs" "$R/maven/target" "$R/quarkus/target/quarkus-app"
+echo "id 'org.springframework.boot' version '3.4.0'" > "$R/spring/build.gradle"
+touch "$R/spring/build/libs/demo-1.0-plain.jar" "$R/spring/build/libs/demo-1.0.jar"
+assert "Gradle Spring app starts the boot jar on PORT" '[ "$(run_web java "$R/spring")" = "-Dserver.port=5000 -jar build/libs/demo-1.0.jar" ]'
+assert "Kotlin Spring app starts the boot jar on PORT" '[ "$(run_web kotlin "$R/spring")" = "-Dserver.port=5000 -jar build/libs/demo-1.0.jar" ]'
+assert "SERVER_PORT is respected" '[ "$(SERVER_PORT=8080 run_web java "$R/spring")" = "-Dserver.port=8080 -jar build/libs/demo-1.0.jar" ]'
+echo '<project/>' > "$R/maven/pom.xml"
+touch "$R/maven/target/original-web.jar" "$R/maven/target/web-sources.jar" "$R/maven/target/web.jar"
+assert "Maven app skips original and sources jars" '[ "$(run_web java "$R/maven")" = "-jar target/web.jar" ]'
+touch "$R/maven/target/web-jar-with-dependencies.jar"
+assert "fat jar still first" '[ "$(run_web java "$R/maven")" = "-jar target/web-jar-with-dependencies.jar" ]'
+echo '<groupId>io.quarkus.platform</groupId>' > "$R/quarkus/pom.xml"
+touch "$R/quarkus/target/app-1.0.jar" "$R/quarkus/target/quarkus-app/quarkus-run.jar"
+assert "Quarkus runner used" '[ "$(run_web java "$R/quarkus")" = "-Dquarkus.http.port=5000 -jar target/quarkus-app/quarkus-run.jar" ]'
+assert "default command is safe in a JSON CMD" 'jq -e . >/dev/null <<< "[\"$(release_web java "$R/spring")\"]"'
 
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"

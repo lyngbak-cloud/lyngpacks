@@ -40,6 +40,7 @@ rust_generate_builder() {
   local dockerfile="$1"
   local build_dir="$2"
   local build_command="$3"
+  local is_dhi="${4:-false}"
 
   # Get per-app cache IDs for BuildKit PVC cache
   local cargo_id=$(get_cache_id cargo)
@@ -57,6 +58,12 @@ ENV CARGO_HOME=/usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup
 EOF
 
+  if [ "$is_dhi" = "true" ]; then
+    local libraries=$(rust_runtime_packages "$build_dir")
+    grep -q '^name = "openssl-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && libraries="$libraries libssl3"
+    hardened_library_steps findutils ${libraries:+pkg-config} $libraries >> "$dockerfile"
+  fi
+
   local toolchain_files=""
   local f
   for f in rust-toolchain rust-toolchain.toml; do
@@ -66,6 +73,14 @@ EOF
     cat >> "$dockerfile" <<EOF
 
 COPY${toolchain_files} ./
+RUN cargo --version
+EOF
+  fi
+
+  if [ -n "$RUSTUP_TOOLCHAIN" ] && ! [[ "$RUSTUP_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    cat >> "$dockerfile" <<EOF
+
+ENV RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN}
 RUN cargo --version
 EOF
   fi
@@ -83,14 +98,22 @@ EOF
 
   local build_step
   local build_comment="# Build release binary"
+  local clean_binaries="{ find target/release -maxdepth 1 -type f -delete 2>/dev/null || true; }"
+  local save_binaries="mkdir -p .cargo-release \\
+    && { find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} .cargo-release/ \\; 2>/dev/null || true; }"
   if [ -n "$build_command" ]; then
     build_comment="# Build with custom command"
     build_step="${build_command} \\
-    && { cp target/release/${binary_name} /build/app 2>/dev/null || cp target/release/* /build/ 2>/dev/null || true; }"
+    && { cp target/release/${binary_name} /build/app 2>/dev/null || cp target/release/* /build/ 2>/dev/null || true; } \\
+    && ${save_binaries}"
   else
-    build_step="cargo build --release \\
-    && cp target/release/${binary_name} /build/app"
+    build_step="{ [ ! -f app ] || rm app; } \\
+    && cargo build --release \\
+    && ${save_binaries} \\
+    && { [ -n \"\$(ls .cargo-release)\" ] || { echo \"cargo build produced no binary in target/release\"; exit 1; }; }"
   fi
+
+  local web_binary="${RUST_WEB_BINARY:-$binary_name}"
 
   cat >> "$dockerfile" <<EOF
 
@@ -98,12 +121,37 @@ EOF
 COPY . .
 
 ${build_comment}
-RUN ${mounts}${build_step} \\
-    && for dir in static public assets templates dist build; do \\
-         if [ -d "\$dir" ]; then cp -r "\$dir" /build/; fi; \\
-       done \\
+RUN ${mounts}${clean_binaries} \\
+    && ${build_step} \\
     && (rm -rf src${clean_target} Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
+
+RUN mkdir -p target && rm -rf target/release && mv .cargo-release target/release \\
+    && for name in "${binary_name}" "${web_binary}" \$(ls target/release); do \\
+         if [ ! -e app ] && [ -f "target/release/\$name" ]; then ln -s "target/release/\$name" app; fi; \\
+       done \\
+    && { [ ! -d app ] || [ ! -f "target/release/${binary_name}" ] || [ -e "app/${binary_name}" ] || ln -s "../target/release/${binary_name}" app/; } \\
+    && { [ -z "${web_binary}" ] || [ -e "target/release/${web_binary}" ] || [ ! -f app ] || ln -s ../../app "target/release/${web_binary}"; }
 EOF
+}
+
+rust_runtime_packages() {
+  local build_dir="$1" packages="" crates
+  if [ -f "$build_dir/Cargo.lock" ]; then
+    crates=$(sed -nE 's/^name = "(pq-sys|mysqlclient-sys|libsqlite3-sys)"$/\1/p' "$build_dir/Cargo.lock")
+  else
+    crates=$(find "$build_dir" -maxdepth 4 -name Cargo.toml -not -path '*/target/*' -exec sed 's/#.*//' {} + 2>/dev/null)
+    if grep -qE '^[[:space:]]*diesel[[:space:]]*=|^\[.*dependencies\.diesel\]' <<< "$crates"; then
+      crates=$(sed -e 's/"postgres"/pq-sys/g' -e 's/"mysql"/mysqlclient-sys/g' -e 's/"sqlite"/libsqlite3-sys/g' <<< "$crates")
+    fi
+  fi
+  grep -q 'pq-sys' <<< "$crates" && packages="libpq5"
+  grep -q 'mysqlclient-sys' <<< "$crates" && packages="$packages libmariadb3"
+  grep -q 'libsqlite3-sys' <<< "$crates" && packages="$packages libsqlite3-0"
+  echo "${packages# }"
+}
+
+rust_web_binary() {
+  echo "$1" | sed -nE 's#^(.*[[:space:]/])?target/release/([A-Za-z0-9_.-]+).*#\2#p'
 }
 
 # Generate runtime stage base for Rust

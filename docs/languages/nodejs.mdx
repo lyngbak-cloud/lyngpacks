@@ -38,13 +38,14 @@ Node.js version is resolved in this order:
 | 2 | `.node-version` file | `22.16.0` |
 | 3 | `.nvmrc` file | `20` |
 | 4 | `engines.node` in `package.json` | `">=20"` |
-| 5 | Default | `26` |
+| 5 | Version of the last build | `22` |
+| 6 | Default | `26` |
 
-Version constraints are normalized for Docker compatibility:
-- `20.x` becomes `20`
-- `>=18` becomes `18`
-- `^20.0.0` becomes `20.0`
-- `20.x || 22.x || 24.x` becomes `24` (highest major)
+A range resolves to the newest release inside it, with LTS lines first:
+- `>=18` becomes `26`
+- `^20.9.0` and `>=18 <21` become `20`
+- `~22.11.0` and `22.11.x` become `22.11`
+- `20.x || 22.x || 24.x` becomes `24`
 
 ## Build Process
 
@@ -58,10 +59,12 @@ ENV NPM_CONFIG_AUDIT=false
 ENV NPM_CONFIG_FUND=false
 
 COPY . .
-RUN npm ci --include=dev \
+RUN npm run heroku-prebuild \
+    && npm ci --include=dev \
     && export NODE_ENV=production \
     && npm run build \
     && npm prune --omit=dev --include=prod \
+    && npm run heroku-cleanup \
     && rm -rf .git .github test tests spec __tests__ coverage .nyc_output .cache
 
 # Runtime stage
@@ -76,8 +79,11 @@ ENV NODE_ENV=production
 | Manager | Install | Prune |
 |---------|---------|-------|
 | npm | `npm ci --include=dev` (or `npm install --include=dev`) | `npm prune --omit=dev --include=prod` |
-| yarn | `yarn install --frozen-lockfile` | `yarn install --production --frozen-lockfile --ignore-scripts` |
-| pnpm | `pnpm install --frozen-lockfile` | `pnpm prune --prod` |
+| yarn 1 | `yarn install --frozen-lockfile --production=false --ignore-engines` | `yarn install --production --frozen-lockfile --ignore-scripts --ignore-engines` |
+| yarn 2+ | `yarn install --immutable` | `yarn workspaces focus --all --production` |
+| pnpm | `pnpm install --frozen-lockfile --prod=false` | `pnpm prune --prod --ignore-scripts` |
+
+Yarn 2+ keeps its dev dependencies when `package.json` has `workspaces` or an install script such as `postinstall`, and on versions without `workspaces focus`.
 
 Pruning in a later layer than the install makes overlayfs refuse to rename package directories, so npm copies and deletes each removed package. On the Heroku Node.js getting-started app that took 54 s instead of under 1 s, which is why the three steps share one layer. Dependencies are cached by the package manager cache (BuildKit cache mounts or S3), not by a separate install layer.
 
@@ -90,9 +96,21 @@ The npm bundled with the Node.js image is used unless the project asks for anoth
 
 The newest npm matching the request is downloaded with `npm pack`, extracted to `/opt/npm` and put first on `PATH` for the install, the build and the running app. A value that is not a version range is ignored with a warning. Projects that install with yarn or pnpm keep the bundled npm.
 
+### Yarn and pnpm Version
+
+Yarn or pnpm is installed when its lockfile exists, and is also available in the running app:
+
+1. `packageManager`, for example `yarn@4.9.2` or `pnpm@10.28.0`
+2. otherwise `engines.yarn` or `engines.pnpm`
+3. otherwise Yarn 1.22, or the latest pnpm
+
+With `yarnPath` in `.yarnrc.yml`, the Yarn release in the repository is used.
+
 ### Build Script
 
-If `package.json` contains a `"build"` script, it is automatically executed after dependency installation. You can override this with the `BUILD_COMMAND` environment variable.
+If `package.json` contains a `"build"` script, it is automatically executed after dependency installation. You can override this with the `BUILD_COMMAND` environment variable. A `"heroku-postbuild"` script runs instead of `"build"`.
+
+A `"heroku-prebuild"` script runs before the install, and `"heroku-cleanup"` after the prune.
 
 ### Runtime Cleanup
 
@@ -111,13 +129,14 @@ The default run command is determined in this order:
 | 1 | `RUN_COMMAND` env var | User-specified |
 | 2 | `web:` in Procfile | From Procfile |
 | 3 | `scripts.start` in `package.json` | `npm start` |
-| 4 | Default | `node index.js` |
+| 4 | `server.js` without an `index.js` | `node server.js` |
+| 5 | Default | `node index.js` |
 
 ## Caching
 
 ### Docker Layer Caching
 
-Dependencies are installed in a separate layer before source code is copied. This means `npm ci` is only re-run when `package.json` or `package-lock.json` changes.
+Yarn and pnpm themselves are installed in a separate layer before source code is copied. The install, build and prune run in one step after the copy, and use the cache mounts below.
 
 ### BuildKit Cache Mounts
 

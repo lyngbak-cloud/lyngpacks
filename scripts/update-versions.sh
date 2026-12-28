@@ -49,8 +49,9 @@ node_lines=$(lines_for nodejs "$NODE_LTS" 'library/node:%s' 'library/node:%s-sli
 python_lines=$(lines_for python "(${SOAKED}) or (.cycle | IN(${PYTHON_LISTED}[]))" 'library/python:%s' 'library/python:%s-slim')
 ruby_lines=$(lines_for ruby "$SOAKED" 'library/ruby:%s' 'library/ruby:%s-slim')
 php_lines=$(lines_for php "$SOAKED" 'dunglas/frankenphp:php%s' 'dunglas/frankenphp:builder-php%s')
+dotnet_lines=$(cycles dotnet true | sort -V | jq -R . | jq -c -s .)
 
-for lines in "$node_lines" "$python_lines" "$ruby_lines" "$php_lines"; do
+for lines in "$node_lines" "$python_lines" "$ruby_lines" "$php_lines" "$dotnet_lines"; do
   if [ "$(echo "$lines" | jq 'length')" -lt 2 ]; then
     echo "refusing to write: a runtime resolved to fewer than two lines" >&2
     exit 1
@@ -62,6 +63,7 @@ jq -n \
   --argjson python "$python_lines" \
   --argjson ruby "$ruby_lines" \
   --argjson php "$php_lines" \
-  '{nodejs: {lines: $nodejs}, python: {lines: $python}, ruby: {lines: $ruby}, php: {lines: $php}}' > "$OUT"
+  --argjson dotnet "$dotnet_lines" \
+  '{nodejs: {lines: $nodejs}, python: {lines: $python}, ruby: {lines: $ruby}, php: {lines: $php}, dotnet: {lines: $dotnet}}' > "$OUT"
 
 cat "$OUT"

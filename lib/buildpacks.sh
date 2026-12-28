@@ -130,20 +130,21 @@ buildpack_generate_deps() {
     nodejs|node)
       # Determine package manager and lockfile
       local lockfile="package-lock.json*"
-      local install_cmd="npm ci || npm install"
-      local pm_install=""
+      local install_cmd="npm ci --include=dev || npm install --include=dev"
       local cache_mount="--mount=type=cache,id=$(get_cache_id npm),target=/root/.npm,sharing=shared"
 
+      nodejs_resolve_package_manager "$build_dir"
       if [ -f "$build_dir/pnpm-lock.yaml" ]; then
         lockfile="pnpm-lock.yaml"
-        pm_install="npm install -g pnpm"
-        install_cmd="pnpm install --frozen-lockfile"
+        install_cmd="pnpm install --frozen-lockfile --prod=false"
         cache_mount="--mount=type=cache,id=$(get_cache_id pnpm),target=/root/.local/share/pnpm/store,sharing=shared"
       elif [ -f "$build_dir/yarn.lock" ]; then
         lockfile="yarn.lock"
-        pm_install="npm install -g yarn"
-        install_cmd="yarn install --frozen-lockfile"
+        install_cmd=$(nodejs_yarn_install)
         cache_mount="--mount=type=cache,id=$(get_cache_id yarn),target=/usr/local/share/.cache/yarn,sharing=shared"
+      fi
+      if jq -e '.scripts["heroku-prebuild"] != null' "$build_dir/package.json" >/dev/null 2>&1; then
+        install_cmd="npm run heroku-prebuild && (${install_cmd})"
       fi
 
       local node_options="${NODE_OPTIONS:---max_old_space_size=2560}"
@@ -151,10 +152,12 @@ buildpack_generate_deps() {
 # Node.js: environment and lockfiles for layer caching
 ENV NODE_OPTIONS="${node_options}"
 EOF
-      if [ -n "$pm_install" ]; then
-        echo "RUN ${pm_install}" >> "$dockerfile"
+      nodejs_generate_package_manager "$dockerfile"
+      if nodejs_install_needs_source "$build_dir"; then
+        echo "COPY . ." >> "$dockerfile"
+      else
+        echo "COPY package.json ${lockfile} .npmrc* .yarnrc* ./" >> "$dockerfile"
       fi
-      echo "COPY package.json ${lockfile} ./" >> "$dockerfile"
       if [ "$USE_CACHE_MOUNTS" = "true" ]; then
         cat >> "$dockerfile" <<EOF
 RUN ${cache_mount} \\
@@ -180,13 +183,17 @@ buildpack_generate_build() {
     nodejs|node)
       # Only run build step - dependencies already installed by buildpack_generate_deps
       # Prefer heroku-postbuild over build (matches Heroku behavior)
-      cat >> "$dockerfile" <<'EOF'
+      nodejs_resolve_package_manager "$build_dir"
+      local script_runner="npm run"
+      [ "$NODEJS_YARN_BERRY" = "true" ] && script_runner="yarn run"
+      cat >> "$dockerfile" <<EOF
 # Build: Node.js assets
-RUN if [ -f package.json ]; then \
-      if grep -q '"heroku-postbuild"' package.json 2>/dev/null; then npm run heroku-postbuild; \
-      elif grep -q '"build:prod"' package.json 2>/dev/null; then npm run build:prod; \
-      elif grep -q '"build:production"' package.json 2>/dev/null; then npm run build:production; \
-      elif grep -q '"build"' package.json 2>/dev/null; then npm run build; fi \
+RUN if [ -f package.json ]; then \\
+      if grep -q '"heroku-postbuild"' package.json 2>/dev/null; then ${script_runner} heroku-postbuild; \\
+      elif grep -q '"build:prod"' package.json 2>/dev/null; then ${script_runner} build:prod; \\
+      elif grep -q '"build:production"' package.json 2>/dev/null; then ${script_runner} build:production; \\
+      elif grep -q '"build"' package.json 2>/dev/null; then ${script_runner} build; fi \\
+      && if grep -q '"heroku-cleanup"' package.json 2>/dev/null; then ${script_runner} heroku-cleanup; fi \\
     fi
 EOF
       ;;
@@ -249,13 +256,15 @@ RUN --mount=type=cache,id=${go_cache_id},target=/go/pkg/mod,sharing=shared \\
     go mod download
 RUN --mount=type=cache,id=${go_cache_id},target=/go/pkg/mod,sharing=shared \\
     --mount=type=cache,target=/root/.cache/go-build,sharing=shared \\
-    CGO_ENABLED=0 go build -o ./bin/app ./...
+    export CGO_ENABLED=0; mains=\$(go list -find -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' ./...) || exit 1; set -- \$mains; \\
+    case \$# in 0) ;; 1) go build -o ./bin/app "\$1" ;; *) mkdir -p bin && go build -o ./bin/ "\$@" ;; esac
 EOF
         else
           cat >> "$dockerfile" <<'EOF'
 # Build: Go dependencies and binary
 RUN go mod download
-RUN CGO_ENABLED=0 go build -o ./bin/app ./...
+RUN export CGO_ENABLED=0; mains=$(go list -find -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' ./...) || exit 1; set -- $mains; \
+    case $# in 0) ;; 1) go build -o ./bin/app "$1" ;; *) mkdir -p bin && go build -o ./bin/ "$@" ;; esac
 EOF
         fi
       fi
@@ -287,10 +296,13 @@ buildpack_generate_runtime_copies() {
     version="${pair#*:}"
     case "$lang" in
       nodejs|node)
-        cat >> "$dockerfile" <<'EOF'
+        cat >> "$dockerfile" <<EOF
 # Runtime: Node.js (for scripts that need node)
 COPY --from=builder /usr/local/bin/node /usr/local/bin/
 COPY --from=builder /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN /usr/local/bin/node --version >/dev/null 2>&1 || { ${APT_EOL_FIX}; \\
+    apt-get update && apt-get install -y --no-install-recommends libatomic1 \\
+    && apt-get clean && rm -rf /var/lib/apt/lists/*; }
 EOF
         ;;
       python)

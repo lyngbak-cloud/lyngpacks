@@ -35,7 +35,6 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `DENO_VERSION` env var | `DENO_VERSION=2.0.0` |
 | 2 | `.deno-version` file | `2.0.0` |
 | 3 | `.dvmrc` file | `2.0.0` |
-| 4 | `deno.json` `version` field | `"version": "2.0.0"` |
 | - | Default | `2.9.10` |
 
 ### Ruby
@@ -43,8 +42,9 @@ Each language checks sources in the order listed below. The first match wins.
 | Priority | Source | Example |
 |----------|--------|---------|
 | 1 | `RUBY_VERSION` env var | `RUBY_VERSION=3.3.0` |
-| 2 | `.ruby-version` file | `3.3.0` |
-| 3 | `Gemfile` ruby directive | `ruby "3.3.0"` |
+| 2 | `Gemfile.lock` `RUBY VERSION`, unless the `Gemfile` excludes it | `ruby 3.3.0p0` |
+| 3 | `.ruby-version` file | `3.3.0` |
+| 4 | `Gemfile` ruby directive | `ruby "3.3.0"` |
 | - | Default | `3.4.13` |
 
 ### Python
@@ -54,8 +54,9 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `PYTHON_VERSION` env var | `PYTHON_VERSION=3.12.0` |
 | 2 | `.python-version` file | `3.12.0` |
 | 3 | `runtime.txt` | `python-3.12.0` |
-| 4 | `uv.lock` `requires-python` | `requires-python = ">=3.13"` |
-| 5 | `pyproject.toml` `requires-python` | `requires-python = ">=3.12"` |
+| 4 | `Pipfile.lock`, then `Pipfile` (pipenv projects) | `python_version = "3.12"` |
+| 5 | `uv.lock` `requires-python` | `requires-python = ">=3.13"` |
+| 6 | `pyproject.toml` `requires-python` | `requires-python = ">=3.12"` |
 | - | Default | `3.15` |
 
 ### Go
@@ -63,8 +64,10 @@ Each language checks sources in the order listed below. The first match wins.
 | Priority | Source | Example |
 |----------|--------|---------|
 | 1 | `GO_VERSION` env var | `GO_VERSION=1.22.0` |
-| 2 | `.go-version` file | `1.22.0` |
-| 3 | `go.mod` go directive | `go 1.22` |
+| 2 | `GOVERSION` env var | `GOVERSION=go1.22` |
+| 3 | `.go-version` file | `1.22.0` |
+| 4 | `go.mod` `// +heroku goVersion`, unless the go directive is newer | `// +heroku goVersion go1.22` |
+| 5 | `go.mod` go directive | `go 1.22` |
 | - | Default | `1.27` |
 
 ### Rust
@@ -76,6 +79,8 @@ Each language checks sources in the order listed below. The first match wins.
 | 3 | `rust-toolchain.toml` channel | `channel = "1.80.0"` |
 | - | Default | `1.100.1` |
 
+Channels such as `stable` or `nightly` use the default image, and `rustup` installs the channel.
+
 ### PHP
 
 | Priority | Source | Example |
@@ -83,6 +88,7 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `PHP_VERSION` env var | `PHP_VERSION=8.3` |
 | 2 | `.php-version` file | `8.3` |
 | 3 | `composer.json` `require.php` | `"php": ">=8.3"` |
+| 4 | `composer.lock` `require.php` of the locked packages | `"php": "~8.3.0"` |
 | - | Default | `8.5` |
 
 ### Java
@@ -92,8 +98,11 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `JAVA_VERSION` env var | `JAVA_VERSION=21` |
 | 2 | `.java-version` file | `21` |
 | 3 | `system.properties` | `java.runtime.version=21` |
-| 4 | `pom.xml` properties | `<java.version>21</java.version>` |
-| - | Default | `25` |
+| 4 | Gradle toolchain | `JavaLanguageVersion.of(21)` |
+| 5 | `pom.xml` properties | `<java.version>21</java.version>` |
+| - | Default | `25`, or `21` with a Gradle Wrapper older than 9.1 |
+
+Kotlin, Scala and Clojure apps choose their JDK from the first three sources, and Kotlin also from the Gradle toolchain (`jvmToolchain(21)`). The JDK default for Kotlin is `21`. Only the major version is used. Without a declaration, the JDK of the last build is kept. See the [Java page](/languages/java) for `maven.compiler.target`.
 
 ### Kotlin
 
@@ -131,7 +140,8 @@ Each language checks sources in the order listed below. The first match wins.
 |----------|--------|---------|
 | 1 | `DOTNET_VERSION` env var | `DOTNET_VERSION=8.0` |
 | 2 | `global.json` SDK version | `"version": "8.0.100"` |
-| 3 | `*.csproj` TargetFramework | `<TargetFramework>net10.0</TargetFramework>` |
+| 3 | `TargetFramework` in `*.csproj`, `*.fsproj` or `*.vbproj` | `<TargetFramework>net10.0</TargetFramework>` |
+| 4 | `TargetFramework` in `Directory.Build.props` | `<TargetFramework>net10.0</TargetFramework>` |
 | - | Default | `10.0` |
 
 ### Elixir
@@ -141,6 +151,8 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `ELIXIR_VERSION` env var | `ELIXIR_VERSION=1.17.0` |
 | 2 | `.elixir-version` file | `1.17.0` |
 | 3 | `.tool-versions` (asdf) | `elixir 1.17.0` |
+| 4 | `elixir_buildpack.config` | `elixir_version=1.17.0` |
+| 5 | `mix.exs` requirement | `elixir: "~> 1.17"` |
 | - | Default | `1.20.5` |
 
 ## Version Normalization
@@ -156,6 +168,8 @@ With Node.js lines `22`, `24` and `26`, Python lines `3.11` to `3.15`, Ruby line
 ```text
 >=18             ->  26     (package.json engines.node)
 ^22.3.0          ->  22     (package.json engines.node)
+~22.11.0         ->  22.11  (package.json engines.node)
+>=18 <21         ->  20     (package.json engines.node)
 >=3.10,<3.13     ->  3.12   (pyproject.toml requires-python)
 ~> 3.3           ->  3.4    (Gemfile ruby)
 >= 3.2           ->  3.4    (Gemfile ruby)
@@ -165,8 +179,11 @@ With Node.js lines `22`, `24` and `26`, Python lines `3.11` to `3.15`, Ruby line
 These rules keep a range from moving an app onto a new version by surprise:
 
 - A range with only a lower bound, such as `>= 3.2` or `>=8.3`, stays within one major version: `>= 3.2` resolves to `3.4`, not `4.0`. Node.js is the exception, because each Node.js line is a major version.
-- For Ruby, when the `Gemfile` gives a range and `Gemfile.lock` records a `RUBY VERSION` inside it, that release line is used.
-- For Python, an app that was built before stays on its last release line while the range allows it.
+- For Ruby, when the `Gemfile` gives a range and `Gemfile.lock` records a `RUBY VERSION` inside it, that release line is used. A newer version in `.ruby-version` is kept when the `Gemfile` allows it.
+- For PHP, the version also has to satisfy every non-dev package in `composer.lock`. PHP `8.2` is used when nothing newer fits.
+- For Python, an app that was built before stays on its last release line while the range allows it. An exclusion such as `!=3.12.*` skips that line.
+
+For Node.js, a range that no supported line satisfies resolves to the newest major version inside it, and an upper bound inside a line, such as `<22.12.0`, is respected.
 
 An exact version such as `22.11.0` is never changed. To keep a specific line, pin it in `.node-version`, `.python-version`, `.ruby-version` or `.php-version`.
 

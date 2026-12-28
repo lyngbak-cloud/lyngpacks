@@ -28,6 +28,7 @@ ruby_detect_dependencies() {
   RUBY_NEEDS_SQLITE=false
   RUBY_NEEDS_NOKOGIRI=false
   RUBY_NEEDS_IMAGEMAGICK=false
+  RUBY_NEEDS_CURL=false
 
   if [ -f "$build_dir/Gemfile" ]; then
     grep -qE "gem ['\"]pg['\"]|gem ['\"]sequel['\"].*pg" "$build_dir/Gemfile" && RUBY_NEEDS_LIBPQ=true
@@ -35,6 +36,7 @@ ruby_detect_dependencies() {
     grep -qiE "gem ['\"]sqlite3['\"]" "$build_dir/Gemfile" && RUBY_NEEDS_SQLITE=true
     grep -qiE "gem ['\"]nokogiri['\"]|gem ['\"]rails['\"]" "$build_dir/Gemfile" && RUBY_NEEDS_NOKOGIRI=true
     grep -qiE "gem ['\"]mini_magick['\"]|gem ['\"]rmagick['\"]|gem ['\"]image_processing['\"]" "$build_dir/Gemfile" && RUBY_NEEDS_IMAGEMAGICK=true
+    grep -qE "gem ['\"](typhoeus|ethon|curb)['\"]" "$build_dir/Gemfile" && RUBY_NEEDS_CURL=true
   fi
 
   # Check Gemfile.lock for more accurate detection
@@ -44,6 +46,7 @@ ruby_detect_dependencies() {
     grep -qiE "^    sqlite3 " "$build_dir/Gemfile.lock" && RUBY_NEEDS_SQLITE=true
     grep -qiE "^    nokogiri " "$build_dir/Gemfile.lock" && RUBY_NEEDS_NOKOGIRI=true
     grep -qiE "^    mini_magick |^    rmagick |^    image_processing " "$build_dir/Gemfile.lock" && RUBY_NEEDS_IMAGEMAGICK=true
+    grep -qE "^    (ethon|curb) " "$build_dir/Gemfile.lock" && RUBY_NEEDS_CURL=true
   fi
 
   # Build runtime apt packages list
@@ -53,6 +56,8 @@ ruby_detect_dependencies() {
   [ "$RUBY_NEEDS_SQLITE" = true ] && RUBY_APT_PACKAGES="$RUBY_APT_PACKAGES libsqlite3-0"
   [ "$RUBY_NEEDS_NOKOGIRI" = true ] && RUBY_APT_PACKAGES="$RUBY_APT_PACKAGES libxml2 libxslt1.1"
   [ "$RUBY_NEEDS_IMAGEMAGICK" = true ] && RUBY_APT_PACKAGES="$RUBY_APT_PACKAGES imagemagick libvips"
+  [ "$RUBY_NEEDS_CURL" = true ] && RUBY_APT_PACKAGES="$RUBY_APT_PACKAGES libcurl4"
+  [ "$RUBY_NEEDS_LIBPQ" = true ] && [ -f "$build_dir/db/structure.sql" ] && RUBY_APT_PACKAGES="$RUBY_APT_PACKAGES postgresql-client"
   # Always need these
   RUBY_APT_PACKAGES="$RUBY_APT_PACKAGES tzdata ca-certificates"
 
@@ -117,6 +122,11 @@ ruby_build_secret_key_base() {
   printf 'lyngpacks-build-secret-key-base:%s' "${CACHE_KEY:-default}" | sha256sum | cut -d' ' -f1
 }
 
+ruby_previous_secret_key_base() {
+  [ -n "$PREVIOUS_IMAGE_CONFIG" ] || return 0
+  echo "$PREVIOUS_IMAGE_CONFIG" | jq -r '.Env // [] | map(select(startswith("SECRET_KEY_BASE=")))[0] // "" | ltrimstr("SECRET_KEY_BASE=")'
+}
+
 # Generate builder stage for Ruby
 # Args: dockerfile_path, build_dir, build_command, bundle_without, secondary_lang (deprecated), is_dhi
 ruby_generate_builder() {
@@ -143,6 +153,14 @@ RUN ${APT_EOL_FIX} \\
     && apt-get update && apt-get install -y --no-install-recommends build-essential git ${RUBY_APT_DEV_PACKAGES} ${RUBY_APT_PACKAGES} \\
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 EOF
+    local patterns=""
+    [ "$RUBY_NEEDS_LIBPQ" = true ] && patterns="$patterns libpq.so.5"
+    [ "$RUBY_NEEDS_MYSQL" = true ] && patterns="$patterns libmariadb.so.3"
+    [ "$RUBY_NEEDS_SQLITE" = true ] && patterns="$patterns libsqlite3.so.0"
+    [ "$RUBY_NEEDS_NOKOGIRI" = true ] && patterns="$patterns libxml2.so.* libxslt.so.1 libexslt.so.0"
+    [ "$RUBY_NEEDS_IMAGEMAGICK" = true ] && patterns="$patterns libMagick*.so.* libvips*.so.*"
+    [ "$RUBY_NEEDS_CURL" = true ] && patterns="$patterns libcurl.so.4"
+    [ -z "$patterns" ] || collect_shared_libraries $patterns >> "$dockerfile"
   else
     # Standard image: install build tools, git, and dev packages for native gems
     cat >> "$dockerfile" <<EOF
@@ -161,12 +179,14 @@ EOF
     bundler_install="gem install bundler -v '$bundler_version' --no-document"
     info "Using bundler version $bundler_version from Gemfile.lock"
   else
-    bundler_install="gem install bundler --no-document"
+    bundler_install="gem install bundler --no-document || bundle --version"
   fi
 
-  # Check if this is a Rails app with assets
+  [ -f "$build_dir/Gemfile.lock" ] || warning "Gemfile.lock is missing. Gem versions can change on every build. Run 'bundle install' and commit Gemfile.lock."
+
+  # Check if this app may have assets to precompile
   local has_rails_assets=false
-  if ruby_has_rails_assets "$build_dir"; then
+  if [ -f "$build_dir/Rakefile" ]; then
     # Skip if sprockets manifest already exists (assets were precompiled locally)
     if ls "$build_dir"/public/assets/.sprockets-manifest-*.json 1>/dev/null 2>&1 || \
        ls "$build_dir"/public/assets/manifest-*.json 1>/dev/null 2>&1; then
@@ -182,7 +202,7 @@ EOF
   # Build bundle without option
   local bundle_without_opt=""
   if [ -n "$bundle_without" ]; then
-    bundle_without_opt="bundle config set --local without '${bundle_without}' && "
+    bundle_without_opt="bundle config set --local without \"\${BUNDLE_WITHOUT-${bundle_without}}\" && "
   fi
 
   # Cache mount for gem downloads (only when USE_CACHE_MOUNTS is enabled)
@@ -302,16 +322,21 @@ EOF
   fi
 
   if [ "$has_rails_assets" = true ]; then
-    # Rails app with assets - precompile them, then cleanup
+    local on_load_error="exit 1"
+    ruby_has_rails_assets "$build_dir" || on_load_error="echo 'Cannot load the Rakefile, skipping assets:precompile'"
+    # Run each assets task only when the app defines it, then cleanup
     cat >> "$dockerfile" <<EOF
-ENV RAILS_ENV=${rails_env}
+ARG RAILS_ENV
+ENV RAILS_ENV=\${RAILS_ENV:-${rails_env}}
 ENV RAILS_GROUPS=assets
 ENV SECRET_KEY_BASE=${build_secret_key_base}
 ENV SECRET_KEY_BASE_DUMMY=1
 ENV DATABASE_URL=${dummy_db_url}
 RUN ${assets_mount}rm -rf .bundle/config bin/bundle && \\
-    ${custom_build}bundle exec rake assets:precompile && \\
-    bundle exec rake assets:clean && \\
+    ${custom_build}{ bundle exec rake -P > /tmp/rake-tasks || ${on_load_error}; } && \\
+    for task in assets:precompile assets:clean; do \\
+      if grep -qx "rake \$task" /tmp/rake-tasks; then bundle exec rake "\$task" || exit 1; fi; \\
+    done && \\
     ${cleanup}
 EOF
   else
@@ -346,32 +371,11 @@ WORKDIR /app
 DOCKERFILE_FOOTER
 
     # Copy required shared libraries from builder (installed via apt-get in builder)
-    if [ "$RUBY_NEEDS_LIBPQ" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libpq.so* /usr/lib/
-EOF
-    fi
-    if [ "$RUBY_NEEDS_MYSQL" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libmariadb.so* /usr/lib/
-EOF
-    fi
-    if [ "$RUBY_NEEDS_SQLITE" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libsqlite3.so* /usr/lib/
-EOF
-    fi
-    if [ "$RUBY_NEEDS_NOKOGIRI" = true ]; then
-      cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libxml2.so* /usr/lib/
-COPY --from=builder /usr/lib/*/libxslt.so* /usr/lib/
-COPY --from=builder /usr/lib/*/libexslt.so* /usr/lib/
-EOF
+    if grep -q '/opt/runtime-libs' "$dockerfile"; then
+      echo "COPY --from=builder /opt/runtime-libs/ /usr/lib/" >> "$dockerfile"
     fi
     if [ "$RUBY_NEEDS_IMAGEMAGICK" = true ]; then
       cat >> "$dockerfile" <<'EOF'
-COPY --from=builder /usr/lib/*/libMagick*.so* /usr/lib/
-COPY --from=builder /usr/lib/*/libvips*.so* /usr/lib/
 COPY --from=builder /usr/lib/*/ImageMagick* /usr/lib/
 COPY --from=builder /etc/ImageMagick* /etc/
 EOF

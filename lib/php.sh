@@ -14,7 +14,7 @@ php_get_images() {
     # FrankenPHP: modern PHP app server (Go + Caddy based)
     local php_major_minor=$(echo "$version" | sed 's/^\([0-9]*\.[0-9]*\).*/\1/')
     case "$php_major_minor" in
-      8.[3-9]|8.[1-9][0-9]|9.*)
+      8.[2-9]|8.[1-9][0-9]|9.*)
         if echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
           BUILD_IMAGE="dunglas/frankenphp:builder-php${version}"
           RUNTIME_IMAGE="dunglas/frankenphp:php${version}"
@@ -32,13 +32,19 @@ php_get_images() {
   fi
 }
 
-# Detect PHP extensions from composer.json
+PHP_DEFAULT_EXTENSIONS="bz2 mysqli pdo_mysql pdo_pgsql pgsql sockets zip"
+
+# Detect PHP extensions from composer.json and composer.lock
 php_detect_extensions() {
   local build_dir="$1"
 
-  if [ -f "$build_dir/composer.json" ]; then
-    jq -r '.require // {} | keys[] | select(startswith("ext-")) | sub("ext-"; "")' "$build_dir/composer.json" 2>/dev/null | tr '\n' ' ' | xargs
-  fi
+  {
+    printf '%s\n' $PHP_DEFAULT_EXTENSIONS
+    jq -r '.require | objects | keys[] | select(startswith("ext-")) | sub("ext-"; "")' "$build_dir/composer.json" 2>/dev/null
+    jq -r '([.packages[]? | (.provide, .replace) | objects | keys[]]) as $provided
+      | .packages[]?.require | objects | keys[]
+      | select(startswith("ext-") and (IN($provided[]) | not)) | sub("ext-"; "")' "$build_dir/composer.lock" 2>/dev/null
+  } | tr '[:upper:]' '[:lower:]' | sort -u | tr '\n' ' ' | xargs
 }
 
 # Install the ext-* requirements the image lacks. Loaded modules are skipped,
@@ -66,12 +72,29 @@ php_detect_webroot() {
   local build_dir="$1"
 
   for dir in web public html www; do
-    if [ -d "$build_dir/$dir" ]; then
+    if [ -f "$build_dir/$dir/index.php" ] || { [ -d "$build_dir/$dir" ] && [ ! -f "$build_dir/index.php" ]; }; then
       echo "$dir"
       return
     fi
   done
   echo "."
+}
+
+php_translate_heroku_command() {
+  local args docroot
+  [[ "$1" =~ ^(.*[[:space:]])?[^[:space:]]*heroku-php-(apache2|nginx)([[:space:]].*)?$ ]] || { echo "$1"; return; }
+  local prefix="${BASH_REMATCH[1]}"
+  read -r args <<< "${BASH_REMATCH[3]}"
+  while [[ "$args" == -* ]]; do
+    if [[ "$args" =~ ^-[CcFfilp][[:space:]] ]]; then
+      read -r _ _ args <<< "$args"
+    else
+      read -r _ args <<< "$args"
+    fi
+  done
+  read -r docroot args <<< "$args"
+  docroot="${docroot%/}"
+  echo "${prefix}frankenphp php-server --listen :\$PORT -r ${docroot:-.}${args:+ $args}"
 }
 
 php_composer_vendor_dir() {
@@ -80,6 +103,19 @@ php_composer_vendor_dir() {
 
 php_has_path_repositories() {
   [ "$(jq '[.repositories // [] | .[] | objects | select(.type == "path")] | length' "$1/composer.json" 2>/dev/null)" -gt 0 ] 2>/dev/null
+}
+
+php_uses_composer_patches() {
+  [ -f "$1/patches.json" ] || jq -e '.extra | objects | has("patches") or has("patches-file") or has("composer-patches")' "$1/composer.json" >/dev/null 2>&1
+}
+
+php_composer_auth() {
+  case " ${BUILD_ARGS[*]} " in
+    *" COMPOSER_AUTH="*) return ;;
+    *" COMPOSER_GITHUB_OAUTH_TOKEN="*) ;;
+    *) [ -n "$COMPOSER_GITHUB_OAUTH_TOKEN" ] && [ -z "$COMPOSER_AUTH" ] || return 0 ;;
+  esac
+  printf '%s' 'COMPOSER_AUTH="{\"github-oauth\":{\"github.com\":\"$COMPOSER_GITHUB_OAUTH_TOKEN\"}}" '
 }
 
 php_secondary_nodejs() {
@@ -98,7 +134,11 @@ php_generate_composer_install() {
   local build_command="$3"
   local composer_image="composer:2"
   local cache_mount=""
-  local cache_env="COMPOSER_CACHE_DIR=/tmp/composer-cache "
+  local cache_env="COMPOSER_CACHE_DIR=/tmp/composer-cache $(php_composer_auth)"
+
+  if [ ! -f "$build_dir/composer.lock" ] && jq -e '.require | objects | length > 0' "$build_dir/composer.json" >/dev/null 2>&1; then
+    warning "No composer.lock found. Dependency versions can change with every build. Run 'composer update' and commit composer.lock."
+  fi
 
   if [ -n "$REGISTRY_MIRROR" ] && declare -F rewrite_image >/dev/null; then
     composer_image=$(rewrite_image "$composer_image")
@@ -113,7 +153,7 @@ php_generate_composer_install() {
 COPY --from=${composer_image} /usr/bin/composer /usr/local/bin/composer
 EOF
 
-  if ! php_has_path_repositories "$build_dir"; then
+  if ! php_has_path_repositories "$build_dir" && ! php_uses_composer_patches "$build_dir"; then
     cat >> "$dockerfile" <<EOF
 
 COPY composer.json composer.lock* ./
@@ -331,7 +371,7 @@ ENV PHP_INI_UPLOAD_MAX_FILESIZE=32M
 ENV PHP_INI_MAX_FILE_UPLOADS=20
 ENV PHP_INI_DISPLAY_ERRORS=Off
 ENV PHP_INI_LOG_ERRORS=On
-ENV PHP_INI_ERROR_REPORTING=E_ALL
+ENV PHP_INI_ERROR_REPORTING=32767
 ENV PHP_INI_EXPOSE_PHP=Off
 ENV PHP_INI_DATE_TIMEZONE=UTC
 ENV PHP_INI_SESSION_USE_STRICT_MODE=1
@@ -339,7 +379,7 @@ ENV PHP_INI_SESSION_USE_COOKIES=1
 ENV PHP_INI_SESSION_USE_ONLY_COOKIES=1
 ENV PHP_INI_SESSION_COOKIE_HTTPONLY=1
 ENV PHP_INI_SESSION_COOKIE_SECURE=1
-ENV PHP_INI_SESSION_COOKIE_SAMESITE=Strict
+ENV PHP_INI_SESSION_COOKIE_SAMESITE=Lax
 ENV PHP_INI_OPCACHE_ENABLE=1
 ENV PHP_INI_OPCACHE_MEMORY_CONSUMPTION=128
 ENV PHP_INI_OPCACHE_VALIDATE_TIMESTAMPS=0

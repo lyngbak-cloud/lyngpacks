@@ -140,7 +140,7 @@ jobs:
 | Deno | `deno.json`, `deno.jsonc` | `deno.json` |
 | Bun | `bun.lockb`, `bunfig.toml` | `package.json` |
 | Python | `requirements.txt`, `Pipfile`, `pyproject.toml` | `.python-version`, `runtime.txt` |
-| Ruby | `Gemfile` | `.ruby-version`, `Gemfile` |
+| Ruby | `Gemfile` | `Gemfile.lock`, `.ruby-version`, `Gemfile` |
 | Go | `go.mod` | `go.mod` |
 | Rust | `Cargo.toml` | `Cargo.toml` |
 | PHP | `composer.json`, `index.php` | `composer.json` |

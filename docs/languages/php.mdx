@@ -18,12 +18,13 @@ PHP version is resolved in the following priority order:
 |--------|---------|
 | `.php-version` | `8.3` |
 | `composer.json` (`require.php`) | `"php": ">=8.3"` |
+| `composer.lock` (`require.php` of the locked packages) | `"php": "~8.3.0"` |
 | Default | `8.5` |
 
-Version constraints from `composer.json` (e.g., `>=8.3`, `^8.4`) are normalized to Docker-compatible versions.
+Version constraints from `composer.json` (e.g., `>=8.3`, `^8.4`) resolve to the newest supported version that also satisfies every package in `composer.lock`. For example, `^8.2` resolves to `8.4` when a locked package requires `<8.5.0`. Packages in `packages-dev` are not considered, because they are not installed. If no version fits every package, the constraint in `composer.json` decides and the build prints a warning.
 
 <Note>
-Lyngpacks uses the FrankenPHP image for the PHP version you ask for, from 8.3 up. Older versions fall back to PHP 8.3 with a warning.
+Lyngpacks uses the FrankenPHP image for the PHP version you ask for, from 8.2 up. PHP 8.2 is used only when the app does not allow a newer version, and the build prints a warning. Older versions fall back to PHP 8.3 with a warning.
 </Note>
 
 ## Build Process
@@ -57,7 +58,9 @@ COPY --from=builder --chown=1000:1000 /build /app
 
 ### PHP Extension Detection
 
-Extensions declared in `composer.json` under `require` with the `ext-` prefix are installed with `install-php-extensions` in both the build image and the runtime image, so they are there when the app runs. Extensions PHP already has, such as `json` or `zend-opcache`, are skipped:
+These extensions are always installed: `bz2`, `mysqli`, `pdo_mysql`, `pdo_pgsql`, `pgsql`, `sockets` and `zip`.
+
+Extensions required with the `ext-` prefix by `composer.json` or by a package in `composer.lock` are installed with `install-php-extensions` in both the build image and the runtime image, so they are there when the app runs. Extensions PHP already has, such as `json` or `zend-opcache`, are skipped:
 
 ```json
 {
@@ -69,6 +72,14 @@ Extensions declared in `composer.json` under `require` with the `ext-` prefix ar
 }
 ```
 
+### Composer
+
+Commit `composer.lock`. Without it the build prints a warning and installs the newest versions `composer.json` allows.
+
+To install private GitHub packages, set `COMPOSER_GITHUB_OAUTH_TOKEN` or `COMPOSER_AUTH`. The token is passed to `composer install` in the build stage and is not written to the final image. If both are set, `COMPOSER_AUTH` is used.
+
+Apps that use `cweagans/composer-patches` or `path` repositories install their dependencies after the full source is copied, so a source change runs the install again.
+
 ### Web Root Detection
 
 Lyngpacks automatically detects the web root directory by checking for these directories (in order):
@@ -78,6 +89,8 @@ Lyngpacks automatically detects the web root directory by checking for these dir
 3. `html/`
 4. `www/`
 5. `.` (project root, fallback)
+
+When the project root has its own `index.php`, a directory is used only if it also contains an `index.php`.
 
 ## Run Command
 
@@ -93,6 +106,12 @@ Override with `RUN_COMMAND` or a `Procfile`:
 web: frankenphp php-server --listen :$PORT -r public
 ```
 
+Heroku web commands such as `heroku-php-apache2 public/` and `vendor/bin/heroku-php-nginx -C nginx.conf public/` are translated to FrankenPHP with the same document root. Custom Apache, Nginx, PHP-FPM and `php.ini` files are ignored with a warning.
+
+<Note>
+`.htaccess` files have no effect. Requests that match no file go to `index.php`. Move other rules, such as redirects or access restrictions, into the application.
+</Note>
+
 ### PHP Configuration
 
 Production PHP settings are written to `$PHP_INI_DIR/conf.d/zz-lyngpacks.ini` and read from environment variables:
@@ -104,9 +123,11 @@ Production PHP settings are written to `$PHP_INI_DIR/conf.d/zz-lyngpacks.ini` an
 | `upload_max_filesize` | `32M` |
 | `opcache.enable` | `1` |
 | `display_errors` | `Off` |
+| `error_reporting` | `32767` (all errors) |
 | `session.cookie_secure` | `1` |
+| `session.cookie_samesite` | `Lax` |
 
-These can be overridden at runtime by setting the corresponding `PHP_INI_*` environment variable (e.g., `PHP_INI_MEMORY_LIMIT=512M`).
+These can be overridden at runtime by setting the corresponding `PHP_INI_*` environment variable (e.g., `PHP_INI_MEMORY_LIMIT=512M`). `PHP_INI_ERROR_REPORTING` must be a number: PHP does not evaluate constants such as `E_ALL` in environment variables.
 
 ## Caching
 

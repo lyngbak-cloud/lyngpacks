@@ -18,10 +18,15 @@ Lyngpacks detects a .NET application when any of the following are present:
 | Source | Example |
 |--------|---------|
 | `global.json` (`sdk.version`) | `{"sdk": {"version": "8.0.100"}}` |
-| `*.csproj` (`TargetFramework`) | `<TargetFramework>net10.0</TargetFramework>` |
+| `*.csproj`, `*.fsproj`, `*.vbproj` (`TargetFramework`) | `<TargetFramework>net10.0</TargetFramework>` |
+| `Directory.Build.props` (`TargetFramework`) | `<TargetFramework>net10.0</TargetFramework>` |
 | Default | `10.0` |
 
 The `TargetFramework` value has the `net` prefix stripped (e.g., `net10.0` becomes `10.0`).
+
+A `global.json` version selects that exact SDK image. With `rollForward` set to `feature`, `minor`, `major` or one of their `latest` forms, the newest SDK of the release line is used. The runtime image always uses the release line, and follows the `TargetFramework` when it is older than the SDK (SDK `10.0.100` with `net8.0` runs on ASP.NET Core `8.0`).
+
+Versions past Microsoft's end of support still build, with a warning.
 
 ## Build Process
 
@@ -73,11 +78,12 @@ If a `.config/dotnet-tools.json` is present, `dotnet tool restore` is run before
 
 The default run command for .NET applications:
 
-```bash
-dotnet MyApp.dll
-```
+| Project location | Default command |
+|------------------|-----------------|
+| Root (`MyApp.csproj`) | `./bin/publish/MyApp` |
+| Subdirectory (`src/Web/Web.csproj`) | `env ASPNETCORE_CONTENTROOT=/app/src/Web/bin/publish ./src/Web/bin/publish/Web` |
 
-Lyngpacks detects the main DLL from the publish output. Override with `RUN_COMMAND` or a `Procfile`:
+With several projects, the one that uses `Microsoft.NET.Sdk.Web` is started. `AssemblyName` in the project file is used as the executable name. Apps start in `/app`. For a project in a subdirectory, `ASPNETCORE_CONTENTROOT` points to its publish directory, so `appsettings.json` and `wwwroot` are found. For a project in the root, the published `wwwroot` files are copied to `/app/wwwroot`. Override with `RUN_COMMAND` or a `Procfile`:
 
 ```text
 web: dotnet MyApp.dll --urls http://0.0.0.0:5000

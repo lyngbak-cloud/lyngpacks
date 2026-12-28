@@ -21,6 +21,10 @@ Rust version is resolved in this order:
 | 3 | `channel` in `rust-toolchain.toml` | `channel = "1.92.0"` |
 | 4 | Default | `1.100.1` |
 
+An app without a declared version stays on the version of its last build if it has a `Cargo.lock`. Without one, Cargo picks the newest dependencies, so the default version is used.
+
+Both files may use the TOML format. For channels that are not a version number, such as `stable` or `nightly-2026-06-01`, the build starts from the default image and `rustup` installs the channel.
+
 ## Build Process
 
 Lyngpacks generates a multi-stage Dockerfile. With BuildKit cache mounts enabled, the Cargo registry, git checkouts and the `target/` directory persist between builds, so only crates that changed are recompiled:
@@ -45,8 +49,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     find . -path ./target -prune -o -type f -exec touch {} + \
     && cargo build --release \
-    && cp target/release/myapp /build/app \
+    && mkdir -p .cargo-release \
+    && find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} .cargo-release/ \; \
     && rm -rf src Cargo.toml Cargo.lock .git
+
+RUN mv .cargo-release target/release && ln -s target/release/myapp app
 
 # Runtime stage
 FROM debian:trixie-slim
@@ -67,11 +74,16 @@ If `BUILD_COMMAND` fails, the build fails.
 
 ### Binary Detection
 
-The binary name is automatically detected from `Cargo.toml`:
+Every binary is available in `/app/target/release`, including those of workspace members. `/app/app` links to the main one:
 
-1. `[[bin]]` section `name` field
+1. `[[bin]]` section `name` field in `Cargo.toml`
 2. `[package]` section `name` field
-3. Falls back to `app`
+3. The binary used by the `web` process
+4. The first binary found
+
+### Database Libraries
+
+When `Cargo.lock` lists `pq-sys` or `mysqlclient-sys` (used by Diesel), `libpq5` or `libmariadb3` is installed in the runtime image. Hardened images do not include them.
 
 ### Static Assets
 
@@ -88,7 +100,7 @@ The default run command is determined in this order:
 | 3 | Default | `./app` |
 
 <Note>
-Procfile commands referencing `./target/release/binary` are automatically translated to `./app` since the binary is copied to the application root during build.
+Procfile commands such as `./target/release/worker` run as written, for every process type.
 </Note>
 
 ### Runtime Environment

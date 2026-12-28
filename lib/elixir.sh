@@ -15,6 +15,28 @@ elixir_get_images() {
   RUNTIME_IMAGE="elixir:${version}-slim"
 }
 
+elixir_check_otp_image() {
+  local log
+  [[ "$RUNTIME_IMAGE" == *-otp-*-slim ]] || return 0
+  log=$(mktemp)
+  if ! docker buildx imagetools inspect "$RUNTIME_IMAGE" >/dev/null 2>"$log" && \
+     grep -qiE 'not found|(manifest|name) unknown' "$log"; then
+    warning "No image for Elixir ${VERSION%-otp-*} on Erlang/OTP ${VERSION##*-otp-}. Using the image's own Erlang/OTP version."
+    VERSION="${VERSION%-otp-*}"
+    BUILD_IMAGE="${BUILD_IMAGE%-otp-*}"
+    RUNTIME_IMAGE="${RUNTIME_IMAGE%-otp-*}-slim"
+  fi
+  rm -f "$log"
+}
+
+elixir_warn_buildpack_hooks() {
+  local hooks
+  hooks=$(sed -nE 's/^[[:space:]]*((hook_[a-z_]+|pre_compile|post_compile))=.*/\1/p' "$1/elixir_buildpack.config" 2>/dev/null | tr '\n' ' ')
+  [ -n "$hooks" ] || return 0
+  warning "Hooks in elixir_buildpack.config are not run: ${hooks% }"
+  info "Move them to a Mix alias, or set BUILD_COMMAND."
+}
+
 # Detect if this is a Phoenix project
 elixir_is_phoenix() {
   local build_dir="$1"
@@ -37,12 +59,34 @@ elixir_uses_releases() {
   fi
 }
 
+elixir_release_name() {
+  local build_dir="$1" name
+  name=$(grep -v '^[[:space:]]*#' "$build_dir/mix.exs" | tr '\n' ' ' | \
+    sed -nE 's/.*[^a-z_]releases(:|\(?\)?,? do:?)[[:space:]]*\[[[:space:]]*"?([a-zA-Z0-9_]+)"?:.*/\2/p')
+  echo "${name:-$(elixir_detect_app_name "$build_dir")}"
+}
+
+elixir_start_command() {
+  local build_dir="$1" name server=""
+  if grep -qsE ':phoenix(_live[a-z_]*)?,' "$build_dir/mix.exs" "$build_dir"/apps/*/mix.exs; then
+    server="phoenix"
+  fi
+  if elixir_uses_releases "$build_dir"; then
+    name=$(elixir_release_name "$build_dir")
+    echo "${server:+env PHX_SERVER=true }_build/${MIX_ENV:-prod}/rel/$name/bin/$name start"
+  elif [ -n "$server" ]; then
+    echo "mix phx.server"
+  else
+    echo "mix run --no-halt"
+  fi
+}
+
 # Get app name from mix.exs
 elixir_detect_app_name() {
   local build_dir="$1"
 
   if [ -f "$build_dir/mix.exs" ]; then
-    grep -E "app:" "$build_dir/mix.exs" | head -1 | sed 's/.*:\([a-z_]*\).*/\1/'
+    grep -oE '(^|[^a-z_])app:[[:space:]]*:[a-zA-Z0-9_]+' "$build_dir/mix.exs" | head -1 | sed 's/.*://'
   else
     echo "app"
   fi
@@ -131,10 +175,15 @@ EOF
   if [ -n "$build_command" ]; then
     build_steps="${build_command}"
   elif [ "$is_phoenix" = "true" ]; then
-    build_steps="mix compile \\
-    && if [ -d \"assets\" ]; then \\
-         mix assets.deploy 2>/dev/null || (cd assets && npm install && npm run deploy && cd .. && mix phx.digest); \\
-       fi"
+    build_steps="mix compile"
+    if [ -f "$build_dir/assets/package.json" ]; then
+      build_steps="${build_steps} \\
+    && (cd assets && npm install) \\
+    && { mix assets.deploy || (cd assets && npm run deploy && cd .. && mix phx.digest); }"
+    elif [ -d "$build_dir/assets" ]; then
+      build_steps="${build_steps} \\
+    && mix assets.deploy"
+    fi
   else
     build_steps="mix compile"
   fi
@@ -174,6 +223,8 @@ elixir_generate_runtime_base() {
   cat >> "$dockerfile" <<EOF
 
 FROM ${runtime_image}
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 RUN getent group 1000 >/dev/null 2>&1 || groupadd -g 1000 miget; \\
     getent passwd 1000 >/dev/null 2>&1 || useradd -u 1000 -g 1000 -m miget; \\

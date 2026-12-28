@@ -49,7 +49,15 @@ line_satisfies() {
       ">") [ "$upper" -gt "$value" ] || return 1 ;;
       "<") [ "$lower" -lt "$value" ] || return 1 ;;
       "<=") [ "$lower" -le "$value" ] || return 1 ;;
-      "!=") ;;
+      "!=")
+        case "$token" in *.[x*]) ;; *) continue ;; esac
+        if [ "$parts" -ge 2 ]; then
+          high=$((value + 1))
+        else
+          high=$(((10#$major + 1) * 1000))
+        fi
+        [ "$lower" -ge "$value" ] && [ "$lower" -lt "$high" ] && return 1
+        ;;
       *)
         low=$value
         case "$op" in
@@ -83,6 +91,38 @@ group_is_open_ended() {
   ! echo "$tokens" | grep -qvE '^(>=|>|!=)'
 }
 
+node_line_tag() {
+  local line="$1" group="$2" token op ver minor patch cap best=-1 tag="$1"
+  while IFS= read -r token; do
+    op=$(echo "$token" | sed -E 's/^([^0-9v*x]*).*/\1/')
+    ver=$(echo "$token" | sed -E 's/^[^0-9v*x]*v?//; s/(\.[x*])+$//')
+    case "$op" in ">="|">"|"^"|"!=") continue ;; esac
+    [ "${ver%%.*}" = "$line" ] || continue
+    minor=$(echo "$ver" | cut -s -d. -f2)
+    patch=$(echo "$ver" | cut -s -d. -f3)
+    [ -n "$minor" ] || continue
+    case "$op" in
+      "~"*) patch="" ;;
+      "<")
+        if [ "${patch:-0}" -gt 0 ]; then
+          patch=$((patch - 1))
+        elif [ "$minor" -gt 0 ]; then
+          minor=$((minor - 1))
+          patch=""
+        else
+          continue
+        fi
+        ;;
+    esac
+    cap=$((minor * 1000 + ${patch:-999}))
+    if [ "$best" -lt 0 ] || [ "$cap" -lt "$best" ]; then
+      best=$cap
+      tag="$line.$minor${patch:+.$patch}"
+    fi
+  done <<< "$(constraint_tokens "$group")"
+  echo "$tag"
+}
+
 resolve_newest_line() {
   local lang="$1" constraint="$2"
   [ -f "$VERSIONS_FILE" ] || return 0
@@ -109,9 +149,17 @@ resolve_newest_line() {
       fi
       candidate="$line"
     done
+    if [ "$lang" = "nodejs" ]; then
+      line="${lines##*[!0-9]}"
+      while [ -z "$candidate" ] && [ "$line" -gt 0 ]; do
+        line=$((line - 1))
+        line_satisfies "$lang" "$line" "$group" && candidate="$line"
+      done
+    fi
     if [ -n "$candidate" ] && [ "$(version_number "$candidate")" -gt "$best_number" ]; then
       best="$candidate"
       best_number=$(version_number "$candidate")
+      [ "$lang" = "nodejs" ] && best=$(node_line_tag "$candidate" "$group")
     fi
   done <<< "$(echo "$constraint" | sed 's/||/|/g' | tr '|' '\n')"
   echo "$best"
@@ -218,6 +266,7 @@ detect_node_version() {
   # Check package.json engines field
   elif [ -f "$BUILD_DIR/package.json" ]; then
     version=$(jq -r '.engines.node // empty' "$BUILD_DIR/package.json" 2>/dev/null | \
+      sed -E 's/([0-9.x*]+)[[:space:]]+-[[:space:]]+/>=\1 <=/g' | \
       tr -d '[:space:]')
   fi
 
@@ -228,7 +277,7 @@ detect_node_version() {
 
   # Default version if nothing specified
   if [ -z "$version" ]; then
-    echo "26"
+    echo "${PREVIOUS_VERSION:-26}"
     return 0
   fi
 
@@ -271,71 +320,108 @@ detect_bun_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.5.0"
+  echo "${PREVIOUS_VERSION:-1.5.0}"
   return 0
 }
 
 # Detect Ruby version
+ruby_unsupported_engine() {
+  echo "Ruby engine '$1' is not supported. Use standard Ruby (MRI) or build with a Dockerfile." >&2
+  exit 1
+}
+
+ruby_version_file() {
+  sed -E 's/#.*//; s/@.*//; s/^[[:space:]]*ruby[[:space:]-]+//' "$1" 2>/dev/null | tr -d ' \t\r' | grep -E '^[0-9]' | head -1
+}
+
+ruby_gemfile_requirement() {
+  local line file
+  line=$(sed -E "s/#.*//; s/[[:space:]]+$//" "$BUILD_DIR/Gemfile" 2>/dev/null | grep -E "^[[:space:]]*ruby([[:space:](]|$)")
+  [ -n "$line" ] || return 0
+  if [ "$(echo "$line" | wc -l)" -gt 1 ]; then
+    echo "unknown"
+    return 0
+  fi
+  if echo "$line" | grep -qE "engine(:|['\"]?[[:space:]]*=>)[[:space:]]*['\":]*(jruby|truffleruby)"; then
+    ruby_unsupported_engine "$(echo "$line" | grep -oE 'jruby|truffleruby' | head -1)"
+  fi
+  line=$(echo "$line" | sed -E 's/^[[:space:]]*ruby[[:space:](]*//; s/,[[:space:]]*:?(engine|patchlevel).*//')
+  file=$(echo "$line" | sed -nE "s/^(file:|:file[[:space:]]*=>)[[:space:]]*['\"]([^'\"]+)['\"].*/\2/p")
+  case "$line" in *.ruby-version*) file=".ruby-version" ;; esac
+  if [ -n "$file" ]; then
+    line=$(ruby_version_file "$BUILD_DIR/$file")
+    echo "${line:-unknown}"
+    return 0
+  fi
+  case "$line" in
+    \'*|\"*|\[*) echo "$line" | tr -d "'\"[])" | sed -E 's/^=+[[:space:]]*//' ;;
+    *) echo "unknown" ;;
+  esac
+}
+
 detect_ruby_version() {
-  local version=""
+  local version="" requirement="" locked="" pinned="" engine
 
   # Check RUBY_VERSION environment variable first
   if [ -n "$RUBY_VERSION" ]; then
-    version="$RUBY_VERSION"
-  # Check .ruby-version
-  elif [ -f "$BUILD_DIR/.ruby-version" ]; then
-    version=$(grep -v '^#' "$BUILD_DIR/.ruby-version" | grep -v '^$' | head -1 | tr -d '[:space:]')
-  # Check Gemfile
-  elif [ -f "$BUILD_DIR/Gemfile" ]; then
-    local ruby_file=$(grep -E "^ruby[[:space:]]+file:" "$BUILD_DIR/Gemfile" | \
-      sed -E "s/.*file:[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | head -1)
-    if [ -n "$ruby_file" ]; then
-      if [ -f "$BUILD_DIR/$ruby_file" ]; then
-        version=$(grep -E '^(ruby[[:space:]-]+)?[0-9]' "$BUILD_DIR/$ruby_file" | head -1 | \
-          sed -E 's/^ruby[[:space:]-]+//' | \
-          tr -d '[:space:]')
-      fi
-    else
-      version=$(grep -E "^ruby" "$BUILD_DIR/Gemfile" | \
-        sed -E "s/ruby[[:space:]]*['\"]([^'\"]+)['\"].*/\1/" | \
-        tr -d '[:space:]')
-    fi
-  fi
-
-  # Default version if nothing specified
-  if [ -z "$version" ]; then
-    echo "3.4.13"
+    normalize_version_constraint "${RUBY_VERSION#ruby-}" "ruby"
     return 0
   fi
 
-  # Strip 'ruby-' prefix if present (e.g., "ruby-3.2.0" -> "3.2.0")
-  version=$(echo "$version" | sed 's/^ruby-//')
+  engine=$(grep -A1 '^RUBY VERSION' "$BUILD_DIR/Gemfile.lock" 2>/dev/null | sed -nE 's/.*\((jruby|truffleruby) .*/\1/p')
+  if [ -z "$engine" ]; then
+    engine=$(sed -nE 's/^[[:space:]]*(jruby|truffleruby)-.*/\1/p' "$BUILD_DIR/.ruby-version" 2>/dev/null | head -1)
+  fi
+  [ -z "$engine" ] || ruby_unsupported_engine "$engine"
 
-  # Normalize version constraints to Docker-compatible versions
-  if [ -z "$RUBY_VERSION" ] && [ ! -f "$BUILD_DIR/.ruby-version" ] && [ -f "$BUILD_DIR/Gemfile.lock" ] \
-     && echo "$version" | grep -qE '[<>~^=]'; then
-    local locked_line
-    locked_line=$(grep -A1 '^RUBY VERSION' "$BUILD_DIR/Gemfile.lock" | tail -1 | \
-      sed -nE 's/^[[:space:]]*ruby ([0-9]+\.[0-9]+)\.[0-9]+.*/\1/p')
-    if [ -n "$locked_line" ] && line_satisfies "ruby" "$locked_line" "$version"; then
-      echo "$locked_line"
+  requirement=$(ruby_gemfile_requirement) || exit 1
+  pinned=$(ruby_version_file "$BUILD_DIR/.ruby-version")
+
+  locked=$(grep -A1 '^RUBY VERSION' "$BUILD_DIR/Gemfile.lock" 2>/dev/null | tr -d '\r' | \
+    sed -nE 's/^[[:space:]]*ruby ([0-9]+\.[0-9]+\.[0-9]+)(p[0-9]+)?$/\1/p')
+  if [ -n "$locked" ]; then
+    if [ "$requirement" = "unknown" ] || [ "$requirement" = "$locked" ]; then
+      echo "$locked"
+      return 0
+    fi
+    if { [ -z "$requirement" ] || echo "$requirement" | grep -qE '[<>~^=,]'; } && line_satisfies "ruby" "${locked%.*}" "$requirement"; then
+      if [ "${pinned%.*}" = "${locked%.*}" ] && [ "${pinned##*.}" -ge "${locked##*.}" ] 2>/dev/null; then
+        echo "$pinned"
+      elif [ -n "$pinned" ] && [ "$(version_number "$pinned")" -gt "$(version_number "$locked")" ] && { [ -z "$requirement" ] || line_satisfies "ruby" "$pinned" "$requirement"; }; then
+        echo "$pinned"
+      else
+        echo "${locked%.*}"
+      fi
       return 0
     fi
   fi
 
-  version=$(normalize_version_constraint "$version" "ruby")
+  if [ -n "$pinned" ]; then
+    version="$pinned"
+  elif [ "$requirement" = "unknown" ]; then
+    version=$(sed 's/#.*//' "$BUILD_DIR/Gemfile" | grep -E "^[[:space:]]*ruby[[:space:](]" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+  else
+    version="$requirement"
+  fi
 
-  echo "$version"
+  # Default version if nothing specified
+  if [ -z "$version" ]; then
+    echo "${PREVIOUS_VERSION:-3.4.13}"
+    return 0
+  fi
+
+  # Normalize version constraints to Docker-compatible versions
+  normalize_version_constraint "$version" "ruby"
   return 0
 }
 
 resolve_python_constraint() {
   local constraint="$1" group
-  if [ -n "$PYTHON_PREVIOUS_VERSION" ] && echo "$constraint" | grep -qE '[<>^~|*,]'; then
+  if [[ "$PREVIOUS_VERSION" == [0-9]* ]] && echo "$constraint" | grep -qE '[<>^~|*,]'; then
     while IFS= read -r group; do
       [ -n "$group" ] || continue
-      if line_satisfies "python" "$PYTHON_PREVIOUS_VERSION" "$group"; then
-        echo "$PYTHON_PREVIOUS_VERSION"
+      if line_satisfies "python" "$PREVIOUS_VERSION" "$group"; then
+        echo "$PREVIOUS_VERSION"
         return 0
       fi
     done <<< "$(echo "$constraint" | tr '|' '\n')"
@@ -364,11 +450,24 @@ detect_python_version() {
 
   # Check runtime.txt
   if [ -f "$BUILD_DIR/runtime.txt" ]; then
-    version=$(cat "$BUILD_DIR/runtime.txt" | \
-      sed -E 's/python-([0-9.]+)/\1/' | \
+    version=$(sed -E 's/#.*//; s/python-([0-9.]+)/\1/' "$BUILD_DIR/runtime.txt" | \
       tr -d '[:space:]')
-    echo "$version"
-    return 0
+    if [ -n "$version" ]; then
+      echo "$version"
+      return 0
+    fi
+  fi
+
+  if [ -f "$BUILD_DIR/Pipfile" ] && [ ! -f "$BUILD_DIR/uv.lock" ] && [ ! -f "$BUILD_DIR/requirements.txt" ]; then
+    version=$(jq -r '._meta.requires | .python_full_version // .python_version // empty' "$BUILD_DIR/Pipfile.lock" 2>/dev/null || true)
+    if [ -z "$version" ]; then
+      version=$(sed -nE "s/^python_(full_)?version[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1\2/p" "$BUILD_DIR/Pipfile" | \
+        sort -r | head -1 | sed 's/^full_//')
+    fi
+    if echo "$version" | grep -qE '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+      echo "$version"
+      return 0
+    fi
   fi
 
   # Check uv.lock for requires-python (uv package manager)
@@ -411,8 +510,12 @@ detect_python_version() {
   fi
 
   # Default version if nothing specified
-  echo "${PYTHON_PREVIOUS_VERSION:-3.15}"
+  echo "${PREVIOUS_VERSION:-3.15}"
   return 0
+}
+
+go_version_value() {
+  echo "${1#go}" | grep -E '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || true
 }
 
 # Detect Go version
@@ -422,6 +525,12 @@ detect_go_version() {
   # Check GO_VERSION environment variable first
   if [ -n "$GO_VERSION" ]; then
     echo "$GO_VERSION"
+    return 0
+  fi
+
+  version=$(go_version_value "$GOVERSION")
+  if [ -n "$version" ]; then
+    echo "$version"
     return 0
   fi
 
@@ -438,6 +547,12 @@ detect_go_version() {
       awk '{print $2}' | \
       tr -d '[:space:]')
 
+    local heroku_version
+    heroku_version=$(go_version_value "$(awk '$1 == "//" && $2 == "+heroku" && $3 == "goVersion" { print $4; exit }' "$BUILD_DIR/go.mod")")
+    if [ -n "$heroku_version" ] && { [ -z "$version" ] || [ "$(version_number "$heroku_version")" -ge "$(version_number "${version%%[a-z]*}")" ]; }; then
+      version="$heroku_version"
+    fi
+
     if [ -n "$version" ]; then
       echo "$version"
       return 0
@@ -445,8 +560,34 @@ detect_go_version() {
   fi
 
   # Default version if nothing specified
-  echo "1.27"
+  echo "${PREVIOUS_VERSION:-1.27}"
   return 0
+}
+
+php_line_satisfies_all() {
+  local line="$1" constraint group satisfied
+  while IFS= read -r constraint; do
+    [ -n "$constraint" ] || continue
+    satisfied=false
+    while IFS= read -r group; do
+      if line_satisfies "php" "$line" "$group"; then
+        satisfied=true
+        break
+      fi
+    done <<< "$(echo "$constraint" | sed 's/||/|/g' | tr '|' '\n')"
+    [ "$satisfied" = true ] || return 1
+  done <<< "$2"
+}
+
+php_newest_line() {
+  local max_major="$1" constraints="$2" line
+  for line in $(jq -r '.php.lines // [] | reverse | .[]' "$VERSIONS_FILE" 2>/dev/null || true) 8.2; do
+    [ "${line%%.*}" -le "$max_major" ] || continue
+    if php_line_satisfies_all "$line" "$constraints"; then
+      echo "$line"
+      return 0
+    fi
+  done
 }
 
 # Detect PHP version
@@ -466,77 +607,167 @@ detect_php_version() {
     return 0
   fi
 
-  # Check composer.json
+  # Check composer.json and composer.lock
+  local constraint="" locked="" fallback="${PREVIOUS_VERSION:-8.5}"
   if [ -f "$BUILD_DIR/composer.json" ]; then
-    version=$(cat "$BUILD_DIR/composer.json" | \
-      grep -E '"php"[[:space:]]*:' | \
-      sed -E 's/.*"php"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | \
-      tr -d '[:space:]')
-
-    if [ -n "$version" ]; then
-      # Normalize composer version constraints to Docker-compatible versions
-      version=$(normalize_version_constraint "$version" "php")
-      echo "$version"
-      return 0
-    fi
+    constraint=$(jq -r '.require | objects | .php // empty' "$BUILD_DIR/composer.json" 2>/dev/null | tr -d '[:space:]' || true)
+    locked=$(jq -r '[.packages[]?.require | objects | .php // empty] | unique | .[]' "$BUILD_DIR/composer.lock" 2>/dev/null || true)
   fi
 
-  # Default version if nothing specified
-  echo "8.5"
+  if [ -n "$constraint" ]; then
+    fallback=$(normalize_version_constraint "$constraint" "php")
+    if ! echo "$constraint" | grep -qE '[<>^~|*,xX]'; then
+      echo "$fallback"
+      return 0
+    fi
+    version=$(php_newest_line "${fallback%%.*}" "$constraint")
+    fallback="${version:-$fallback}"
+  fi
+
+  if [ "$fallback" = "undeclared" ] || php_line_satisfies_all "$fallback" "$locked"; then
+    echo "$fallback"
+    return 0
+  fi
+
+  version=$(php_newest_line "${fallback%%.*}" "$constraint"$'\n'"$locked")
+  if [ -z "$version" ]; then
+    version="$fallback"
+    echo "       No supported PHP version satisfies every package in composer.lock. Using PHP $version" >&2
+  fi
+  echo "$version"
   return 0
+}
+
+jdk_major() {
+  echo "$1" | sed -nE 's/^([A-Za-z][A-Za-z0-9_.]*-)*(1\.)?([0-9]+).*/\3/p'
+}
+
+gradle_toolchain_version() {
+  find "$BUILD_DIR" -type d \( -name build -o -name .gradle -o -name .git -o -name node_modules \) -prune -o \
+    -type f \( -name '*.gradle' -o -name '*.gradle.kts' \) \
+    -exec awk '/^[[:space:]]*(\/\/|\*)/ { next } /(launcher|compiler|javadocTool)For/ { skip = NR + 1 } NR > skip' {} + 2>/dev/null \
+    | sed -nE "s/.*(JavaLanguageVersion\.of|jvmToolchain)[[:space:]]*\([[:space:]]*[\"']?([0-9]+).*/\2/p" \
+    | sort -n | tail -1
+}
+
+gradle_wrapper_before_jdk25() {
+  local version
+  version=$(sed -nE 's/^distributionUrl=.*gradle-([0-9]+(\.[0-9]+)?).*/\1/p' "$BUILD_DIR/gradle/wrapper/gradle-wrapper.properties" 2>/dev/null | head -1)
+  [ -n "$version" ] && [ "$(version_number "$version")" -lt 9001 ]
+}
+
+pom_jdk_major() {
+  local value name depth
+  while IFS= read -r value; do
+    for depth in 1 2 3; do
+      case "$value" in '${'*'}') ;; *) break ;; esac
+      name="${value#??}"
+      name="${name%\}}"
+      value=$(sed -nE "s/.*<${name//./\\.}>[[:space:]]*([^<[:space:]]+).*/\1/p" "$BUILD_DIR/pom.xml" | head -1)
+    done
+    value=$(jdk_major "$value")
+    if [ -n "$value" ]; then
+      echo "$value"
+      return 0
+    fi
+  done < <(sed -nE "s/.*<($1)>[[:space:]]*([^<[:space:]]+).*/\2/p" "$BUILD_DIR/pom.xml" 2>/dev/null)
 }
 
 # Detect Java version
 detect_java_version() {
-  local version=""
+  local default="$1" build_tool="$2" version="" toolchain="" target=""
 
   # Check JAVA_VERSION environment variable first
-  if [ -n "$JAVA_VERSION" ]; then
-    echo "$JAVA_VERSION"
+  version=$(jdk_major "$JAVA_VERSION")
+  if [ -n "$version" ]; then
+    echo "$version"
     return 0
   fi
 
   # Check .java-version
   if [ -f "$BUILD_DIR/.java-version" ]; then
-    version=$(grep -v '^#' "$BUILD_DIR/.java-version" | grep -v '^$' | head -1 | tr -d '[:space:]')
-    echo "$version"
-    return 0
+    version=$(jdk_major "$(grep -v '^#' "$BUILD_DIR/.java-version" | grep -v '^$' | head -1 | tr -d '[:space:]')")
+    if [ -n "$version" ]; then
+      echo "$version"
+      return 0
+    fi
   fi
 
   # Check system.properties
   if [ -f "$BUILD_DIR/system.properties" ]; then
-    version=$(grep -E "^java.runtime.version" "$BUILD_DIR/system.properties" | \
-      cut -d'=' -f2 | \
-      tr -d '[:space:]' | \
-      sed -E 's/^[a-z]+-//')
-
+    version=$(jdk_major "$(sed -nE 's/^java\.runtime\.version([[:space:]]*=[[:space:]]*|[[:space:]]+)([^[:space:]]+).*/\2/p' "$BUILD_DIR/system.properties" | head -1)")
     if [ -n "$version" ]; then
       echo "$version"
       return 0
     fi
+  fi
+
+  if [ "$build_tool" = "gradle" ]; then
+    toolchain=$(gradle_toolchain_version)
+  fi
+  if [ -n "$toolchain" ] && ! grep -qs 'foojay' "$BUILD_DIR/settings.gradle" "$BUILD_DIR/settings.gradle.kts"; then
+    echo "$toolchain"
+    return 0
   fi
 
   # Check pom.xml
-  if [ -f "$BUILD_DIR/pom.xml" ]; then
-    version=$(grep -E "<java.version>|<maven.compiler.release>" "$BUILD_DIR/pom.xml" | \
-      head -1 | \
-      sed -E 's/.*>([0-9.]+)<.*/\1/' | \
-      tr -d '[:space:]')
-
+  if [ "$build_tool" = "maven" ]; then
+    version=$(pom_jdk_major 'java\.version|maven\.compiler\.release')
     if [ -n "$version" ]; then
       echo "$version"
       return 0
     fi
+    target=$(pom_jdk_major 'maven\.compiler\.target|maven\.compiler\.source')
   fi
 
-  # Default version if nothing specified
-  echo "25"
+  if [ -n "$PREVIOUS_VERSION" ]; then
+    version="$PREVIOUS_VERSION"
+  elif [ "${target:-0}" -ge 17 ]; then
+    version="$target"
+  elif [ "$build_tool" = "gradle" ] && [ "$default" -gt 21 ] && gradle_wrapper_before_jdk25; then
+    version=21
+  else
+    version="$default"
+  fi
+  if [[ "$version" == [0-9]* ]]; then
+    [ "${toolchain:-0}" -gt "$version" ] && version="$toolchain"
+    [ "${target:-0}" -gt "$version" ] && version="$target"
+  fi
+  echo "$version"
   return 0
+}
+
+dotnet_target_framework() {
+  local pattern="$1" file="$2"
+  grep -E "$pattern" "$file" 2>/dev/null | sed -E 's/.*<TargetFrameworks?[^>]*>([^<]+).*/\1/' | tr -d '[:space:]'
+}
+
+dotnet_highest_target_framework() {
+  local proj_file dir value tf v highest_version=""
+  while IFS= read -r proj_file; do
+    [ -z "$proj_file" ] && continue
+    value=$(dotnet_target_framework '<TargetFrameworks?>' "$proj_file")
+    dir=$(dirname "$proj_file")
+    while [ -z "$value" ]; do
+      value=$(dotnet_target_framework '<TargetFrameworks?( [^>]*)?>' "$dir/Directory.Build.props")
+      [ "$dir" != "$BUILD_DIR" ] && [ "$dir" != "." ] && [ "$dir" != "/" ] || break
+      dir=$(dirname "$dir")
+    done
+    # Handle multi-target: net8.0;net9.0 -> extract all, pick highest
+    for tf in $(echo "$value" | tr ';' ' '); do
+      v=$(echo "$tf" | sed -nE 's/^net([0-9]+\.[0-9]+).*/\1/p')
+      [ -n "$v" ] || continue
+      if [ -z "$highest_version" ] || [ "$(version_number "$v")" -gt "$(version_number "$highest_version")" ]; then
+        highest_version="$v"
+      fi
+    done
+  done <<< "$(find "$BUILD_DIR" -maxdepth 3 \( -name '*.csproj' -o -name '*.fsproj' -o -name '*.vbproj' \) 2>/dev/null)"
+  echo "$highest_version"
 }
 
 # Detect .NET version
 detect_dotnet_version() {
-  local version=""
+  local version="" roll_forward target_framework
 
   # Check DOTNET_VERSION environment variable first
   if [ -n "$DOTNET_VERSION" ]; then
@@ -544,12 +775,29 @@ detect_dotnet_version() {
     return 0
   fi
 
+  # Check ALL project files for TargetFramework/TargetFrameworks, pick highest version
+  # This ensures the SDK supports all target frameworks in the solution
+  target_framework=$(dotnet_highest_target_framework)
+
   # Check global.json
   if [ -f "$BUILD_DIR/global.json" ]; then
     version=$(cat "$BUILD_DIR/global.json" | \
       grep -E '"version"[[:space:]]*:' | \
       sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | \
       tr -d '[:space:]')
+    roll_forward=$(sed -nE 's/.*"rollForward"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$BUILD_DIR/global.json")
+
+    case "$version:$roll_forward" in
+      [0-9]*:feature|[0-9]*:latestFeature|[0-9]*:minor|[0-9]*:latestMinor)
+        version=$(echo "$version" | cut -d. -f1,2)
+        ;;
+      [0-9]*:major|[0-9]*:latestMajor)
+        version=$(echo "$version" | cut -d. -f1,2)
+        if [ -n "$target_framework" ] && [ "$(version_number "$target_framework")" -gt "$(version_number "$version")" ]; then
+          version="$target_framework"
+        fi
+        ;;
+    esac
 
     if [ -n "$version" ]; then
       echo "$version"
@@ -557,70 +805,112 @@ detect_dotnet_version() {
     fi
   fi
 
-  # Check ALL project files for TargetFramework/TargetFrameworks, pick highest version
-  # This ensures the SDK supports all target frameworks in the solution
-  local highest_version=""
-  while IFS= read -r proj_file; do
-    [ -z "$proj_file" ] && continue
-    local ver=$(grep -E "<TargetFrameworks?>" "$proj_file" 2>/dev/null | \
-      sed -E 's/.*<TargetFrameworks?>([^<]+).*/\1/' | \
-      tr -d '[:space:]')
-    # Handle multi-target: net8.0;net9.0 -> extract all, pick highest
-    local IFS_BAK="$IFS"
-    IFS=';'
-    for tf in $ver; do
-      local v=$(echo "$tf" | sed -E 's/^net([0-9.]+).*/\1/')
-      if [ -n "$v" ] && [ "$v" != "$tf" ]; then
-        if [ -z "$highest_version" ]; then
-          highest_version="$v"
-        elif printf '%s\n%s\n' "$highest_version" "$v" | sort -t. -k1,1n -k2,2n | tail -1 | grep -q "^${v}$"; then
-          highest_version="$v"
-        fi
-      fi
-    done
-    IFS="$IFS_BAK"
-  done <<< "$(find "$BUILD_DIR" -maxdepth 3 \( -name '*.csproj' -o -name '*.fsproj' -o -name '*.vbproj' \) 2>/dev/null)"
-
-  if [ -n "$highest_version" ]; then
-    echo "$highest_version"
-    return 0
-  fi
-
   # Default version if nothing specified
-  echo "10.0"
+  echo "${target_framework:-${PREVIOUS_VERSION:-10.0}}"
   return 0
+}
+
+detect_dotnet_runtime_version() {
+  local version line target_framework
+  version=$(detect_dotnet_version | sed -E 's/^([0-9]+\.[0-9]+)\.[0-9]+(-(preview|rc)\..*)?/\1/')
+  line=$(echo "$version" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p')
+  target_framework=$(dotnet_highest_target_framework)
+  if [ -n "$line" ] && [ -n "$target_framework" ] && [ "$(version_number "$target_framework")" -lt "$(version_number "$line")" ]; then
+    version="${target_framework}${version#"$line"}"
+  fi
+  echo "$version"
 }
 
 # Detect Rust version
 detect_rust_version() {
-  local version=""
+  local version="" default="1.100.1" file
 
   # Check RUSTUP_TOOLCHAIN environment variable first
-  if [ -n "$RUSTUP_TOOLCHAIN" ]; then
-    echo "$RUSTUP_TOOLCHAIN"
-    return 0
-  fi
+  version="$RUSTUP_TOOLCHAIN"
 
   # Check rust-toolchain or rust-toolchain.toml
-  if [ -f "$BUILD_DIR/rust-toolchain" ]; then
-    version=$(grep -v '^#' "$BUILD_DIR/rust-toolchain" | grep -v '^$' | head -1 | tr -d '[:space:]')
+  for file in rust-toolchain rust-toolchain.toml; do
+    [ -z "$version" ] && [ -f "$BUILD_DIR/$file" ] || continue
+    version=$(sed -nE "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" "$BUILD_DIR/$file" | head -1)
+    if [ -z "$version" ] && [ "$file" = "rust-toolchain" ] && ! grep -q '^[[:space:]]*\[' "$BUILD_DIR/$file"; then
+      version=$(grep -v '^#' "$BUILD_DIR/$file" | grep -v '^$' | head -1 | tr -d '[:space:]')
+    fi
+  done
+
+  if [ -z "$version" ] && [[ "$PREVIOUS_VERSION" == [0-9]* ]] && [ ! -f "$BUILD_DIR/Cargo.lock" ]; then
+    echo "$default"
+  elif [ -z "$version" ]; then
+    echo "${PREVIOUS_VERSION:-$default}"
+  elif [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
     echo "$version"
+  else
+    echo "$default"
+  fi
+  return 0
+}
+
+elixir_config_version() {
+  sed -nE "s/^[[:space:]]*$1_version=[\"']?v?([0-9]+(\.[0-9]+)*).*/\1/p" "$BUILD_DIR/elixir_buildpack.config" 2>/dev/null | tail -1
+}
+
+elixir_requirement() {
+  grep -v '^[[:space:]]*#' "$BUILD_DIR/mix.exs" 2>/dev/null | \
+    grep -oE '(^|[^a-z_:])elixir:[[:space:]]*"[^"]+"' | head -1 | sed -E 's/.*"([^"]+)"/\1/'
+}
+
+elixir_satisfies() {
+  awk -v version="$1" -v requirement="$2" '
+    function number(v, p) { split(v, p, "."); return p[1] * 1000000 + p[2] * 1000 + p[3] }
+    BEGIN {
+      sub(/-.*/, "", version)
+      have = number(version)
+      groups = split(requirement, group, / +or +/)
+      for (g = 1; g <= groups; g++) {
+        ok = 1
+        terms = split(group[g], term, / +and +/)
+        for (t = 1; t <= terms; t++) {
+          op = term[t]; gsub(/[^<>=~!]/, "", op)
+          v = term[t]; gsub(/[<>=~! ]/, "", v); sub(/-.*/, "", v)
+          want = number(v)
+          parts = split(v, p, ".")
+          if (op == ">=") match_ok = have >= want
+          else if (op == ">") match_ok = have > want
+          else if (op == "<=") match_ok = have <= want
+          else if (op == "<") match_ok = have < want
+          else if (op == "!=") match_ok = have != want
+          else if (op == "~>") match_ok = have >= want && have < (parts >= 3 ? number(p[1] "." p[2] + 1) : number(p[1] + 1))
+          else match_ok = have == want
+          if (!match_ok) ok = 0
+        }
+        if (ok) exit 0
+      }
+      exit 1
+    }'
+}
+
+resolve_elixir_requirement() {
+  local requirement="$1" default="$2" minor exact
+  if [[ "$PREVIOUS_VERSION" == [0-9]* ]] && elixir_satisfies "$PREVIOUS_VERSION" "$requirement"; then
+    echo "$PREVIOUS_VERSION"
     return 0
   fi
-
-  if [ -f "$BUILD_DIR/rust-toolchain.toml" ]; then
-    version=$(grep -E "^channel[[:space:]]*=" "$BUILD_DIR/rust-toolchain.toml" | \
-      sed -E 's/.*"([^"]+)".*/\1/' | \
-      tr -d '[:space:]')
-
-    if [ -n "$version" ]; then
-      echo "$version"
+  if elixir_satisfies "$default" "$requirement"; then
+    echo "$default"
+    return 0
+  fi
+  minor=$(echo "$default" | cut -d. -f2)
+  while [ "$minor" -gt 0 ]; do
+    if elixir_satisfies "1.$minor.999" "$requirement"; then
+      echo "1.$minor"
       return 0
     fi
-  fi
-
-  echo "1.100.1"
-  return 0
+    minor=$((minor - 1))
+  done
+  exact=$(echo "$requirement" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+  case "$requirement" in
+    [0-9]*|==*) echo "$exact" ;;
+    *) echo "$exact" | cut -d. -f1,2 ;;
+  esac
 }
 
 # Detect Elixir version
@@ -652,9 +942,35 @@ detect_elixir_version() {
     fi
   fi
 
+  version=$(elixir_config_version elixir)
+  if [ -n "$version" ]; then
+    echo "$version"
+    return 0
+  fi
+
+  version=$(elixir_requirement)
+  if [ -n "$version" ]; then
+    resolve_elixir_requirement "$version" "1.20.5"
+    return 0
+  fi
+
   # Default version if nothing specified
-  echo "1.20.5"
+  echo "${PREVIOUS_VERSION:-1.20.5}"
   return 0
+}
+
+detect_elixir_image_version() {
+  local version otp
+  version=$(detect_elixir_version)
+  otp=$(detect_erlang_version | sed -nE 's/^(OTP-)?([0-9]+).*/\2/p')
+  if [ -n "$otp" ] && [ "$version" != "undeclared" ]; then
+    [ "$version" = "$PREVIOUS_VERSION" ] && version="${version%-otp-*}"
+    case "$version" in
+      *-*) ;;
+      *) version="${version}-otp-${otp}" ;;
+    esac
+  fi
+  echo "$version"
 }
 
 # Detect Erlang version (for Elixir)
@@ -687,7 +1003,7 @@ detect_erlang_version() {
   fi
 
   # Return empty - will use default compatible with Elixir version
-  echo ""
+  elixir_config_version erlang
   return 0
 }
 
@@ -734,7 +1050,7 @@ detect_scala_version() {
   fi
 
   # Default to Scala 3 (latest stable)
-  echo "3.9.0"
+  echo "${PREVIOUS_VERSION:-3.9.0}"
   return 0
 }
 
@@ -789,21 +1105,8 @@ detect_deno_version() {
     return 0
   fi
 
-  # Check deno.json for version hint
-  if [ -f "$BUILD_DIR/deno.json" ]; then
-    version=$(cat "$BUILD_DIR/deno.json" | \
-      grep -E '"version"[[:space:]]*:' | \
-      sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | \
-      tr -d '[:space:]')
-
-    if [ -n "$version" ]; then
-      echo "$version"
-      return 0
-    fi
-  fi
-
   # Default version
-  echo "2.9.10"
+  echo "${PREVIOUS_VERSION:-2.9.10}"
   return 0
 }
 
@@ -851,7 +1154,7 @@ detect_clojure_version() {
   fi
 
   # Default version
-  echo "1.11.1"
+  echo "${PREVIOUS_VERSION:-1.11.1}"
   return 0
 }
 
@@ -926,7 +1229,7 @@ detect_kotlin_version() {
   fi
 
   # Default version
-  echo "2.1.0"
+  echo "${PREVIOUS_VERSION:-2.1.0}"
   return 0
 }
 
@@ -965,11 +1268,7 @@ case "$LANGUAGE" in
     detect_kotlin_version
     ;;
   elixir|Elixir)
-    detect_elixir_version
-    erlang_ver=$(detect_erlang_version)
-    if [ -n "$erlang_ver" ]; then
-      echo "$erlang_ver" >&2
-    fi
+    detect_elixir_image_version
     ;;
   erlang|Erlang)
     detect_erlang_version
@@ -978,10 +1277,19 @@ case "$LANGUAGE" in
     detect_php_version
     ;;
   java|Java|maven|gradle)
-    detect_java_version
+    detect_java_version 25 "$([ -f "$BUILD_DIR/pom.xml" ] && echo maven || echo gradle)"
+    ;;
+  jdk)
+    detect_java_version 25 ""
+    ;;
+  kotlin-jdk)
+    detect_java_version 21 gradle
     ;;
   dotnet|.net|.NET|csharp)
     detect_dotnet_version
+    ;;
+  dotnet-runtime)
+    detect_dotnet_runtime_version
     ;;
   *)
     # If no language specified, try to detect all versions
@@ -1026,7 +1334,7 @@ case "$LANGUAGE" in
       echo "PHP_VERSION=$(detect_php_version)"
     fi
     if [ -f "$BUILD_DIR/pom.xml" ] || [ -f "$BUILD_DIR/build.gradle" ]; then
-      echo "JAVA_VERSION=$(detect_java_version)"
+      echo "JAVA_VERSION=$(LANGUAGE=java "$0" "$BUILD_DIR")"
     fi
     ;;
 esac

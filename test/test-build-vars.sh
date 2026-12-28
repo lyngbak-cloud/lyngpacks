@@ -51,6 +51,13 @@ assert "rejects hyphen"             '! is_valid_build_arg_name my-var'
 assert "rejects leading digit"      '! is_valid_build_arg_name 9lives'
 assert "rejects empty"              '! is_valid_build_arg_name ""'
 
+eval "$(sed -n '/^import_build_options()/,/^}/p' "$ROOT_DIR/bin/build")"
+options() { (unset GRADLE_TASK GO_BUILD_FLAGS NODE_VERSION; [ -z "$2" ] || export GRADLE_TASK="$2"; BUILD_VARS="$1" import_build_options; echo "$GRADLE_TASK|$GO_BUILD_FLAGS|$NODE_VERSION"); }
+assert "build options come from BUILD_VARS" '[ "$(options "{\"BUILD_VAR_GRADLE_TASK\":\"clean shadowJar\",\"GO_BUILD_FLAGS\":\"-tags=a=b\"}")" = "clean shadowJar|-tags=a=b|" ]'
+assert "a direct build option wins over BUILD_VARS" '[ "$(options "{\"BUILD_VAR_GRADLE_TASK\":\"a\"}" b)" = "b||" ]'
+assert "versions are not taken from BUILD_VARS" '[ "$(options "{\"BUILD_VAR_NODE_VERSION\":\"18\"}")" = "||" ]'
+assert "missing or invalid BUILD_VARS is ignored" '[ "$(options "")$(options "x")" = "||||" ]'
+
 # --- regression: the guard's deps come from lib/common.sh, so the call site
 # must run AFTER the source line. When it ran before (call ~line 216, source
 # ~line 373), is_valid_build_arg_name/warning were undefined at call time:

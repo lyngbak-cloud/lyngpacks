@@ -17,21 +17,27 @@ Java version is resolved in the following priority order:
 
 | Source | Example |
 |--------|---------|
+| `JAVA_VERSION` | `21` |
 | `.java-version` | `21` |
 | `system.properties` | `java.runtime.version=21` |
+| Gradle toolchain | `languageVersion = JavaLanguageVersion.of(21)` |
 | `pom.xml` (`<java.version>` or `<maven.compiler.release>`) | `<java.version>21</java.version>` |
-| Default | `25` |
+| Last build | The JDK of the app's `latest` image |
+| `pom.xml` (`<maven.compiler.target>` or `<maven.compiler.source>`, 17 or newer) | `<maven.compiler.target>21</maven.compiler.target>` |
+| Default | `25`, or `21` with a Gradle Wrapper older than 9.1 |
+
+The highest Gradle toolchain version in the project is used. When `settings.gradle` applies the foojay resolver, Gradle downloads the toolchain itself, and the declaration only raises the JDK. A `maven.compiler.target` newer than the last build's JDK also raises it.
 
 ### Version Normalization
 
-Legacy version formats are normalized for Docker image compatibility:
+Only the major version is used, and the image provides its latest update:
 
 | Input | Normalized |
 |-------|-----------|
 | `1.8` | `8` |
 | `1.11` | `11` |
-| `17` | `17` |
-| `21` | `21` |
+| `21.0.9` | `21` |
+| `zulu-21` | `21` |
 
 ## Build Process
 
@@ -47,6 +53,17 @@ Lyngpacks automatically detects the build tool:
 ### Gradle Wrapper
 
 If `gradlew` is present in the project root, Lyngpacks uses the Gradle Wrapper instead of the system Gradle for correct version compatibility.
+
+### Build Options
+
+| Variable | Description |
+|----------|-------------|
+| `GRADLE_TASK` | Gradle tasks to run. Default: `stage` when the build defines it, otherwise `build -x test` |
+| `MAVEN_CUSTOM_GOALS` | Maven goals. Default: `package` |
+| `MAVEN_CUSTOM_OPTS` | Maven options. Default: `-DskipTests` |
+| `MAVEN_SETTINGS_PATH` | `settings.xml` to use, relative to the project root |
+| `MAVEN_SETTINGS_URL` | URL to download `settings.xml` from |
+| `BUILD_COMMAND` | Full command to run instead |
 
 ### Generated Dockerfile
 
@@ -93,8 +110,11 @@ RUN gradle build -x test --no-daemon \
 The default run command depends on the build tool output:
 
 ```bash
-java -jar target/*.jar
+java -jar target/<app>.jar
+java -jar build/libs/<app>.jar
 ```
+
+The command is chosen when the container starts: the first jar in the output directory that is not a `-plain`, `-sources`, `-javadoc`, `-tests` or `original-` jar, or `quarkus-app/quarkus-run.jar` for Quarkus. Spring Boot, Quarkus and Micronaut apps are started on `$PORT`, unless `SERVER_PORT`, `QUARKUS_HTTP_PORT` or `MICRONAUT_SERVER_PORT` is set.
 
 Override with `RUN_COMMAND` or a `Procfile`:
 
@@ -109,7 +129,9 @@ The following environment variables are set for production:
 | Variable | Value |
 |----------|-------|
 | `JAVA_OPTS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0` |
-| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8` |
+| `JAVA_TOOL_OPTIONS` | `-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0` |
+
+The JVM reads `JAVA_TOOL_OPTIONS` on its own, so the heap may use 60% of the container memory. Options on the command line, such as `-Xmx` or `$JAVA_OPTS`, take precedence. Setting `JAVA_TOOL_OPTIONS` yourself replaces the default.
 
 ## Caching
 
@@ -153,7 +175,6 @@ Docker Hardened Images are supported for Java builds.
 - Eclipse Temurin DHI images do **not** include Maven or Gradle. Build tools are installed via `apt-get` in the builder stage.
 - Runtime images are distroless (no shell, no `apt-get`).
 - The `nonroot` user is used instead of the `miget` user.
-- Version normalization applies: `1.8` becomes `8`, `1.11` becomes `11`.
 
 ### Example with DHI
 

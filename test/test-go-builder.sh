@@ -90,6 +90,56 @@ echo 'replace example.com/lib => example.com/fork v1.2.3' >> "$REMOTE/go.mod"
 REMOTE=$(gen "$REMOTE" false)
 assert "module replace keeps go mod download" 'grep -q "^RUN go mod download$" "$REMOTE"'
 
+go_app() {
+  local dir="$TMP/$1" main
+  mkdir -p "$dir"
+  printf 'module github.com/acme/%s\n\ngo 1.23\n%s\n' "${2:-web}" "$3" > "$dir/go.mod"
+  shift 3
+  for main in "$@"; do
+    mkdir -p "$dir/$main"
+    printf 'package main\n\nfunc main() {}\n' > "$dir/$main/main.go"
+  done
+  echo "$dir"
+}
+
+release_web() {
+  bash "$ROOT_DIR/bin/release" "$1" | sed -n 's/^  web: //p'
+}
+
+ROOT_MAIN=$(go_app root web "" .)
+assert "root main starts the real binary" '[ "$(RELEASE_LANGUAGE=go release_web "$ROOT_MAIN")" = "./web" ]'
+CMDS=$(go_app cmds web "" cmd/server cmd/worker)
+assert "cmd mains are found" '[ "$(go_binaries "$CMDS" | tr "\n" " ")" = "./bin/server ./bin/worker " ]'
+assert "first main starts by default" '[ "$(RELEASE_LANGUAGE=go release_web "$CMDS")" = "./bin/server" ]'
+CMDWEB=$(go_app cmdweb app "" cmd/api cmd/web)
+assert "a main named web is preferred" '[ "$(RELEASE_LANGUAGE=go release_web "$CMDWEB")" = "./bin/web" ]'
+assert "BUILD_COMMAND keeps the old default" '[ "$(BUILD_COMMAND=make RELEASE_LANGUAGE=go release_web "$CMDS")" = "./app" ]'
+SPEC=$(go_app spec web "// +heroku install ./cmd/worker ./cmd/api" . cmd/api cmd/worker)
+assert "install directive is read without log output" '[ "$(go_detect_packages "$SPEC")" = "./cmd/worker ./cmd/api" ]'
+assert "install directive decides the default" '[ "$(go_default_command "$SPEC")" = "./bin/worker" ]'
+assert "install directive builds only its packages" 'grep "go build" "$(gen "$SPEC" true)" | grep -qE -- "-o /build/bin/ \./cmd/worker \./cmd/api *&&"'
+assert "pattern spec matches below its directory" '[ "$(GO_INSTALL_PACKAGE_SPEC="./cmd/..." go_binaries "$SPEC" | tr "\n" " ")" = "./bin/api ./bin/worker " ]'
+assert "dot spec builds only the root" '[ "$(GO_INSTALL_PACKAGE_SPEC=. go_binaries "$SPEC")" = "./web" ] && ! GO_INSTALL_PACKAGE_SPEC=. go_build_script "$SPEC" . "" | grep -q "go list"'
+VERSIONED=$(go_app versioned web/v2 "" .)
+assert "major version suffix keeps the old root name" '[ "$(go_binaries "$VERSIONED")" = "./v2" ] && go_build_script "$VERSIONED" "" "" | grep -qF "ln -s ../v2 bin/web"'
+CLASH=$(go_app clash server "" . server)
+rm "$CLASH/server/main.go" && printf 'package server\n' > "$CLASH/server/server.go"
+assert "root binary next to a directory of the same name" '[ "$(go_binaries "$CLASH")" = "./server/server" ]'
+SKIPS=$(go_app skips web "" . tools vendor/x/y nested/cmd testdata/z)
+printf '//go:build ignore\n\npackage main\n' > "$SKIPS/tools/main.go"
+echo 'module x' > "$SKIPS/nested/go.mod"
+assert "ignored, vendored, nested and testdata mains are skipped" '[ "$(go_main_dirs "$SKIPS")" = "." ]'
+assert "bare command in bin gets its path" '[ "$(go_command_path "$CMDS" worker)" = "./bin/worker" ] && [ "$(go_command_path "$ROOT_MAIN" web)" = "./web" ] && [ "$(go_command_path "$ROOT_MAIN" start.sh)" = "./start.sh" ]'
+
+SQLITE=$(go_app sqlite web "require github.com/mattn/go-sqlite3 v1.14.24" .)
+assert "cgo stays off by default" 'grep -qxF "ARG CGO_ENABLED=0" "$PLAIN"'
+assert "cgo is on for go-sqlite3" 'grep -qxF "ARG CGO_ENABLED=1" "$(gen "$SQLITE" false)"'
+assert "go.mod toolchains can be downloaded" 'grep -qx "ENV GOTOOLCHAIN=auto" "$PLAIN"'
+assert "user toolchain setting wins" '[ "$(GOTOOLCHAIN=local go_toolchain_setting)" = local ] && [ "$(BUILD_VARS="{\"BUILD_VAR_GOTOOLCHAIN\":\"go1.24.1\"}" go_toolchain_setting)" = go1.24.1 ]'
+
+mkdir -p "$TMP/godep/Godeps" "$TMP/glide" && touch "$TMP/godep/Godeps/Godeps.json" "$TMP/glide/glide.yaml"
+assert "legacy tools are named" '[ "$(go_legacy_tool "$TMP/godep")" = godep ] && [ "$(go_legacy_tool "$TMP/glide")" = glide ] && [ -z "$(go_legacy_tool "$ROOT_MAIN")" ]'
+
 echo ""
 echo "Tests run: $TESTS_RUN, passed: $TESTS_PASSED, failed: $TESTS_FAILED"
 [ "$TESTS_FAILED" -eq 0 ]

@@ -249,3 +249,161 @@ stage_build_json() {
   } >> "$dockerfile"
   return 0
 }
+
+version_language() {
+  case "$1" in
+    node) echo nodejs ;;
+    golang) echo go ;;
+    .net|csharp) echo dotnet ;;
+    maven|gradle|jdk|kotlin-jdk) echo java ;;
+    *) echo "$1" ;;
+  esac
+}
+
+load_previous_image() {
+  local image="$1" log attempt
+  PREVIOUS_IMAGE_CONFIG=""
+  case "${image##*/}" in *:*) image="${image%:*}" ;; esac
+  log=$(mktemp)
+  for attempt in 1 2 3; do
+    if PREVIOUS_IMAGE_CONFIG=$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Image}}' 2>"$log" \
+        | jq -c --arg platform "$DOCKER_PLATFORM" '(.[$platform] // .) | .config // {}' 2>/dev/null); then
+      rm -f "$log"
+      return 0
+    fi
+    PREVIOUS_IMAGE_CONFIG=""
+    is_transient_registry_error "$log" || break
+    [ "$attempt" -lt 3 ] && sleep 5
+  done
+  grep -qiE 'not found|(manifest|name) unknown' "$log" || warning "Cannot read the last build's image. Undeclared versions use the current defaults."
+  rm -f "$log"
+}
+
+previous_version() {
+  local lang version env_name builder
+  lang=$(version_language "$1")
+  [ -n "$PREVIOUS_IMAGE_CONFIG" ] || return 0
+
+  if [ "$lang" = "elixir" ]; then
+    version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r '.Env // [] | .[]' | awk -F= '
+      $1 == "ELIXIR_VERSION" { sub(/^v/, "", $2); elixir = $2 }
+      $1 == "OTP_VERSION" { split($2, otp, ".") }
+      END { if (elixir != "") print elixir (otp[1] != "" ? "-otp-" otp[1] : "") }')
+    if [ -n "$version" ]; then
+      echo "$version"
+      return 0
+    fi
+  fi
+
+  version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg label "com.miget.version.$lang" '.Labels[$label] // empty')
+
+  case "$lang" in
+    nodejs) env_name=NODE_VERSION ;;
+    deno) env_name=DENO_VERSION ;;
+    python|ruby|php|java|dotnet) env_name="$(echo "$lang" | tr '[:lower:]' '[:upper:]')_VERSION" ;;
+    *) env_name="" ;;
+  esac
+  if [ -n "$env_name" ]; then
+    [[ "$version" == *[0-9]* ]] || version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg name "$env_name=" '.Env // [] | map(select(startswith($name)))[0] // "" | ltrimstr($name)')
+    case "$lang" in
+      deno) ;;
+      nodejs|java) version=$(echo "$version" | sed -nE 's/^[^0-9]*(1\.)?([0-9]+).*/\2/p') ;;
+      *) version=$(echo "$version" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p') ;;
+    esac
+  fi
+  if [ -n "$version" ]; then
+    echo "$version"
+    return 0
+  fi
+
+  builder=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r '.Labels["com.miget.builder.version"] // empty')
+  [[ "$builder" =~ ^0\.0\.([0-9]+)$ ]] && [ "${BASH_REMATCH[1]}" -lt 331 ] || return 0
+  case "$lang" in
+    nodejs) echo "22" ;;
+    python) echo "3.12" ;;
+    go) echo "1.25" ;;
+    java) echo "21" ;;
+    dotnet) echo "8.0" ;;
+    rust) echo "1.92.0" ;;
+    elixir) echo "1.18.4" ;;
+    scala) echo "3.5.2" ;;
+    deno) echo "2.6.1" ;;
+    bun) echo "1.3.4" ;;
+  esac
+}
+
+detect_app_version() {
+  local lang="$1" dir="$2"
+  PREVIOUS_VERSION="$(previous_version "$lang")" LANGUAGE="$lang" "$BUILDPACK_DIR/bin/detect-version" "$dir"
+}
+
+app_version_declared() {
+  [ "$(PREVIOUS_VERSION=undeclared LANGUAGE="$1" "$BUILDPACK_DIR/bin/detect-version" "$2" 2>/dev/null)" != "undeclared" ]
+}
+
+warn_undeclared_version() {
+  local lang="$1" name="$2" version="$3" dir="$4" hint
+  app_version_declared "$lang" "$dir" && return 0
+  if [ "$(previous_version "$lang")" = "$version" ]; then
+    warning "No $name version was specified. Using the same version as the last build: $version"
+  else
+    warning "No $name version was specified. Using $version"
+  fi
+  case "$(version_language "$lang")" in
+    nodejs) hint="Set engines.node in package.json" ;;
+    python) hint="Add a .python-version file" ;;
+    ruby) hint="Set the ruby version in your Gemfile and run 'bundle update --ruby'" ;;
+    php) hint="Set require.php in composer.json" ;;
+    go) hint="Add a go line to go.mod" ;;
+    rust) hint="Add a rust-toolchain.toml file" ;;
+    java) hint="Set java.runtime.version in system.properties" ;;
+    dotnet) hint="Set TargetFramework in your project file" ;;
+    elixir) hint="Add a .elixir-version file" ;;
+    bun) hint="Add a .bun-version file" ;;
+    *) return 0 ;;
+  esac
+  info "$hint to choose the version your dependencies support."
+}
+
+add_version_label() {
+  [ -n "$2" ] && BUILD_LABEL_FLAGS+=(--label "com.miget.version.$(version_language "$1")=$2")
+  return 0
+}
+
+collect_shared_libraries() {
+  local pattern libraries=""
+  for pattern in "$@"; do
+    libraries="$libraries /usr/lib/*/$pattern"
+  done
+  cat <<EOF
+RUN mkdir -p /opt/runtime-libs \\
+    && for lib in \$(ls${libraries} 2>/dev/null); do \\
+         cp -L "\$lib" /opt/runtime-libs/; \\
+         ldd "\$lib" | while read -r name arrow path rest; do \\
+           case "\$name:\$path" in libc.so.6:*|libm.so.6:*) ;; *:/*) cp -L "\$path" /opt/runtime-libs/ ;; esac; \\
+         done; \\
+       done
+EOF
+}
+
+hardened_library_steps() {
+  local dev_packages="" patterns="" package
+  for package in "$@"; do
+    case "$package" in
+      libpq5) dev_packages="$dev_packages libpq-dev"; patterns="$patterns libpq.so.5" ;;
+      libmariadb3) dev_packages="$dev_packages default-libmysqlclient-dev"; patterns="$patterns libmariadb.so.3" ;;
+      libsqlite3-0) dev_packages="$dev_packages libsqlite3-dev"; patterns="$patterns libsqlite3.so.0" ;;
+      libssl3) dev_packages="$dev_packages libssl-dev"; patterns="$patterns libssl.so.3" ;;
+      libxml2) dev_packages="$dev_packages libxml2-dev"; patterns="$patterns libxml2.so.*" ;;
+      libxslt1.1) dev_packages="$dev_packages libxslt1-dev"; patterns="$patterns libxslt.so.1 libexslt.so.0" ;;
+      *) dev_packages="$dev_packages $package" ;;
+    esac
+  done
+  [ -n "$dev_packages" ] || return 0
+  cat <<EOF
+
+RUN apt-get update && apt-get install -y --no-install-recommends${dev_packages} \\
+    && rm -rf /var/lib/apt/lists/*
+EOF
+  [ -z "$patterns" ] || collect_shared_libraries $patterns
+}
