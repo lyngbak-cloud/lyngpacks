@@ -416,6 +416,39 @@ run_tests() {
   test_version_exact "Range without a versions file keeps its lower bound" "nodejs" "18" "package.json" '{"engines":{"node":">=18"}}'
   export LYNGPACKS_VERSIONS_FILE="$TEST_DIR/versions.json"
   test_version_exact "Java distribution prefix" "java" "21" "system.properties" 'java.runtime.version=zulu-21\n'
+  test_version_exact ".NET SDK pin stays exact" "dotnet" "8.0.404" "global.json" '{"sdk":{"version":"8.0.404"}}'
+  test_version_exact ".NET SDK pin uses the runtime line" "dotnet-runtime" "8.0" "global.json" '{"sdk":{"version":"8.0.404"}}'
+  test_version_exact ".NET preview SDK uses the runtime line" "dotnet-runtime" "10.0" "global.json" '{"sdk":{"version":"10.0.100-rc.1.25451.107"}}'
+  test_version_exact ".NET runtime follows an older target framework" "dotnet-runtime" "8.0" "global.json" '{"sdk":{"version":"10.0.100"}}' "a.csproj" '<TargetFramework>net8.0</TargetFramework>'
+  test_version_exact ".NET rollForward within a line" "dotnet" "8.0" "global.json" '{"sdk":{"version":"8.0.110","rollForward":"latestFeature"}}'
+  test_version_exact ".NET rollForward across majors reaches the target framework" "dotnet" "10.0" "global.json" '{"sdk":{"version":"8.0.110","rollForward":"latestMajor"}}' "a.csproj" '<TargetFramework>net10.0</TargetFramework>'
+  test_version_exact ".NET ignores .NET Framework targets" "dotnet" "8.0" "a.csproj" '<TargetFrameworks>net8.0;net472</TargetFrameworks>'
+  test_version_exact ".NET compares target frameworks numerically" "dotnet" "10.0" "a.csproj" '<TargetFrameworks>net10.0;net9.0</TargetFrameworks>'
+  test_version_exact ".NET target framework from Directory.Build.props" "dotnet" "8.0" "Directory.Build.props" '<TargetFramework>net8.0</TargetFramework>' "a.csproj" '<Project Sdk="Microsoft.NET.Sdk.Web"/>'
+  test_version_exact ".NET conditional target framework in Directory.Build.props" "dotnet" "9.0" "Directory.Build.props" "<TargetFramework Condition=\"'\$(TargetFramework)' == ''\">net9.0</TargetFramework>" "a.csproj" '<Project/>'
+  test_version_exact ".NET project beats Directory.Build.props" "dotnet" "9.0" "Directory.Build.props" '<TargetFramework>net10.0</TargetFramework>' "a.csproj" '<TargetFramework>net9.0</TargetFramework>'
+  mkdir -p "$TEST_DIR/dotnet-nested/src/Web"
+  echo '<TargetFramework>net8.0</TargetFramework>' > "$TEST_DIR/dotnet-nested/Directory.Build.props"
+  echo '<Project/>' > "$TEST_DIR/dotnet-nested/src/Web/Web.csproj"
+  test_version_detect ".NET Directory.Build.props above a nested project" "$TEST_DIR/dotnet-nested" "dotnet" "^8.0$"
+  test_version_exact "Elixir version from elixir_buildpack.config" "elixir" "1.15.7-otp-26" "elixir_buildpack.config" '# versions\nelixir_version=1.15.7\nerlang_version=26.2\nhook_compile="exit 1"\n'
+  test_version_exact "Elixir version file beats elixir_buildpack.config" "elixir" "1.17.3" ".elixir-version" '1.17.3\n' "elixir_buildpack.config" 'elixir_version=1.15.7\n'
+  test_version_exact "Elixir config is not executed" "elixir" "1.20.5" "elixir_buildpack.config" 'elixir_version=$(echo 1.2.3)\n'
+  test_version_exact "Elixir pairs with the declared OTP" "elixir" "1.17.3-otp-26" ".tool-versions" 'erlang 26.2.5\nelixir 1.17.3\n'
+  test_version_exact "Elixir keeps an OTP suffix" "elixir" "1.17.3-otp-25" ".tool-versions" 'erlang 26.2.5\nelixir 1.17.3-otp-25\n'
+  test_version_exact "Elixir default satisfies the requirement" "elixir" "1.20.5" "mix.exs" '[app: :a, elixir: "~> 1.14"]\n'
+  test_version_exact "Elixir patch requirement" "elixir" "1.18" "mix.exs" '[app: :a, elixir: "~> 1.18.0"]\n'
+  test_version_exact "Elixir bounded requirement" "elixir" "1.18" "mix.exs" '[elixir: ">= 1.15.0 and < 1.19.0"]\n'
+  test_version_exact "Elixir alternative requirements" "elixir" "1.18" "mix.exs" '[elixir: "~> 1.16.0 or ~> 1.18.0"]\n'
+  test_version_exact "Elixir exact requirement" "elixir" "1.17.3" "mix.exs" '[elixir: "== 1.17.3"]\n'
+  test_version_exact "Elixir requirement newer than the default" "elixir" "1.21" "mix.exs" '[elixir: "~> 1.21"]\n'
+  export PREVIOUS_VERSION="1.18.4-otp-28"
+  test_version_exact "Elixir without a version keeps the last build's" "elixir" "1.18.4-otp-28" "mix.exs" '[app: :a]\n'
+  test_version_exact "Elixir requirement keeps the last build's version" "elixir" "1.18.4-otp-28" "mix.exs" '[elixir: "~> 1.14"]\n'
+  test_version_exact "Elixir requirement above the last build's version moves on" "elixir" "1.20.5" "mix.exs" '[elixir: "~> 1.19"]\n'
+  test_version_exact "Elixir requirement compares patch versions" "elixir" "1.18" "mix.exs" '[elixir: "~> 1.18.5"]\n'
+  test_version_exact "Elixir declared OTP replaces the last build's" "elixir" "1.18.4-otp-27" "mix.exs" '[elixir: "~> 1.14"]\n' ".tool-versions" 'erlang 27.1\n'
+  unset PREVIOUS_VERSION
   test_version_exact "Ruby version from Gemfile file directive" "ruby" "3.3.1" "Gemfile" 'ruby file: ".tool-versions"\n' ".tool-versions" 'nodejs 20.11.0\nruby 3.3.1\n'
 }
 

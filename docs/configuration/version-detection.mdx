@@ -132,7 +132,8 @@ Each language checks sources in the order listed below. The first match wins.
 |----------|--------|---------|
 | 1 | `DOTNET_VERSION` env var | `DOTNET_VERSION=8.0` |
 | 2 | `global.json` SDK version | `"version": "8.0.100"` |
-| 3 | `*.csproj` TargetFramework | `<TargetFramework>net10.0</TargetFramework>` |
+| 3 | `TargetFramework` in `*.csproj`, `*.fsproj` or `*.vbproj` | `<TargetFramework>net10.0</TargetFramework>` |
+| 4 | `TargetFramework` in `Directory.Build.props` | `<TargetFramework>net10.0</TargetFramework>` |
 | - | Default | `10.0` |
 
 ### Elixir
@@ -142,6 +143,8 @@ Each language checks sources in the order listed below. The first match wins.
 | 1 | `ELIXIR_VERSION` env var | `ELIXIR_VERSION=1.17.0` |
 | 2 | `.elixir-version` file | `1.17.0` |
 | 3 | `.tool-versions` (asdf) | `elixir 1.17.0` |
+| 4 | `elixir_buildpack.config` | `elixir_version=1.17.0` |
+| 5 | `mix.exs` requirement | `elixir: "~> 1.17"` |
 | - | Default | `1.20.5` |
 
 ## Version Normalization

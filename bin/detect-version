@@ -633,9 +633,37 @@ detect_java_version() {
   return 0
 }
 
+dotnet_target_framework() {
+  local pattern="$1" file="$2"
+  grep -E "$pattern" "$file" 2>/dev/null | sed -E 's/.*<TargetFrameworks?[^>]*>([^<]+).*/\1/' | tr -d '[:space:]'
+}
+
+dotnet_highest_target_framework() {
+  local proj_file dir value tf v highest_version=""
+  while IFS= read -r proj_file; do
+    [ -z "$proj_file" ] && continue
+    value=$(dotnet_target_framework '<TargetFrameworks?>' "$proj_file")
+    dir=$(dirname "$proj_file")
+    while [ -z "$value" ]; do
+      value=$(dotnet_target_framework '<TargetFrameworks?( [^>]*)?>' "$dir/Directory.Build.props")
+      [ "$dir" != "$BUILD_DIR" ] && [ "$dir" != "." ] && [ "$dir" != "/" ] || break
+      dir=$(dirname "$dir")
+    done
+    # Handle multi-target: net8.0;net9.0 -> extract all, pick highest
+    for tf in $(echo "$value" | tr ';' ' '); do
+      v=$(echo "$tf" | sed -nE 's/^net([0-9]+\.[0-9]+).*/\1/p')
+      [ -n "$v" ] || continue
+      if [ -z "$highest_version" ] || [ "$(version_number "$v")" -gt "$(version_number "$highest_version")" ]; then
+        highest_version="$v"
+      fi
+    done
+  done <<< "$(find "$BUILD_DIR" -maxdepth 3 \( -name '*.csproj' -o -name '*.fsproj' -o -name '*.vbproj' \) 2>/dev/null)"
+  echo "$highest_version"
+}
+
 # Detect .NET version
 detect_dotnet_version() {
-  local version=""
+  local version="" roll_forward target_framework
 
   # Check DOTNET_VERSION environment variable first
   if [ -n "$DOTNET_VERSION" ]; then
@@ -643,12 +671,29 @@ detect_dotnet_version() {
     return 0
   fi
 
+  # Check ALL project files for TargetFramework/TargetFrameworks, pick highest version
+  # This ensures the SDK supports all target frameworks in the solution
+  target_framework=$(dotnet_highest_target_framework)
+
   # Check global.json
   if [ -f "$BUILD_DIR/global.json" ]; then
     version=$(cat "$BUILD_DIR/global.json" | \
       grep -E '"version"[[:space:]]*:' | \
       sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | \
       tr -d '[:space:]')
+    roll_forward=$(sed -nE 's/.*"rollForward"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$BUILD_DIR/global.json")
+
+    case "$version:$roll_forward" in
+      [0-9]*:feature|[0-9]*:latestFeature|[0-9]*:minor|[0-9]*:latestMinor)
+        version=$(echo "$version" | cut -d. -f1,2)
+        ;;
+      [0-9]*:major|[0-9]*:latestMajor)
+        version=$(echo "$version" | cut -d. -f1,2)
+        if [ -n "$target_framework" ] && [ "$(version_number "$target_framework")" -gt "$(version_number "$version")" ]; then
+          version="$target_framework"
+        fi
+        ;;
+    esac
 
     if [ -n "$version" ]; then
       echo "$version"
@@ -656,38 +701,20 @@ detect_dotnet_version() {
     fi
   fi
 
-  # Check ALL project files for TargetFramework/TargetFrameworks, pick highest version
-  # This ensures the SDK supports all target frameworks in the solution
-  local highest_version=""
-  while IFS= read -r proj_file; do
-    [ -z "$proj_file" ] && continue
-    local ver=$(grep -E "<TargetFrameworks?>" "$proj_file" 2>/dev/null | \
-      sed -E 's/.*<TargetFrameworks?>([^<]+).*/\1/' | \
-      tr -d '[:space:]')
-    # Handle multi-target: net8.0;net9.0 -> extract all, pick highest
-    local IFS_BAK="$IFS"
-    IFS=';'
-    for tf in $ver; do
-      local v=$(echo "$tf" | sed -E 's/^net([0-9.]+).*/\1/')
-      if [ -n "$v" ] && [ "$v" != "$tf" ]; then
-        if [ -z "$highest_version" ]; then
-          highest_version="$v"
-        elif printf '%s\n%s\n' "$highest_version" "$v" | sort -t. -k1,1n -k2,2n | tail -1 | grep -q "^${v}$"; then
-          highest_version="$v"
-        fi
-      fi
-    done
-    IFS="$IFS_BAK"
-  done <<< "$(find "$BUILD_DIR" -maxdepth 3 \( -name '*.csproj' -o -name '*.fsproj' -o -name '*.vbproj' \) 2>/dev/null)"
-
-  if [ -n "$highest_version" ]; then
-    echo "$highest_version"
-    return 0
-  fi
-
   # Default version if nothing specified
-  echo "${PREVIOUS_VERSION:-10.0}"
+  echo "${target_framework:-${PREVIOUS_VERSION:-10.0}}"
   return 0
+}
+
+detect_dotnet_runtime_version() {
+  local version line target_framework
+  version=$(detect_dotnet_version | sed -E 's/^([0-9]+\.[0-9]+)\.[0-9]+(-(preview|rc)\..*)?/\1/')
+  line=$(echo "$version" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p')
+  target_framework=$(dotnet_highest_target_framework)
+  if [ -n "$line" ] && [ -n "$target_framework" ] && [ "$(version_number "$target_framework")" -lt "$(version_number "$line")" ]; then
+    version="${target_framework}${version#"$line"}"
+  fi
+  echo "$version"
 }
 
 # Detect Rust version
@@ -722,6 +749,70 @@ detect_rust_version() {
   return 0
 }
 
+elixir_config_version() {
+  sed -nE "s/^[[:space:]]*$1_version=[\"']?v?([0-9]+(\.[0-9]+)*).*/\1/p" "$BUILD_DIR/elixir_buildpack.config" 2>/dev/null | tail -1
+}
+
+elixir_requirement() {
+  grep -v '^[[:space:]]*#' "$BUILD_DIR/mix.exs" 2>/dev/null | \
+    grep -oE '(^|[^a-z_:])elixir:[[:space:]]*"[^"]+"' | head -1 | sed -E 's/.*"([^"]+)"/\1/'
+}
+
+elixir_satisfies() {
+  awk -v version="$1" -v requirement="$2" '
+    function number(v, p) { split(v, p, "."); return p[1] * 1000000 + p[2] * 1000 + p[3] }
+    BEGIN {
+      sub(/-.*/, "", version)
+      have = number(version)
+      groups = split(requirement, group, / +or +/)
+      for (g = 1; g <= groups; g++) {
+        ok = 1
+        terms = split(group[g], term, / +and +/)
+        for (t = 1; t <= terms; t++) {
+          op = term[t]; gsub(/[^<>=~!]/, "", op)
+          v = term[t]; gsub(/[<>=~! ]/, "", v); sub(/-.*/, "", v)
+          want = number(v)
+          parts = split(v, p, ".")
+          if (op == ">=") match_ok = have >= want
+          else if (op == ">") match_ok = have > want
+          else if (op == "<=") match_ok = have <= want
+          else if (op == "<") match_ok = have < want
+          else if (op == "!=") match_ok = have != want
+          else if (op == "~>") match_ok = have >= want && have < (parts >= 3 ? number(p[1] "." p[2] + 1) : number(p[1] + 1))
+          else match_ok = have == want
+          if (!match_ok) ok = 0
+        }
+        if (ok) exit 0
+      }
+      exit 1
+    }'
+}
+
+resolve_elixir_requirement() {
+  local requirement="$1" default="$2" minor exact
+  if [[ "$PREVIOUS_VERSION" == [0-9]* ]] && elixir_satisfies "$PREVIOUS_VERSION" "$requirement"; then
+    echo "$PREVIOUS_VERSION"
+    return 0
+  fi
+  if elixir_satisfies "$default" "$requirement"; then
+    echo "$default"
+    return 0
+  fi
+  minor=$(echo "$default" | cut -d. -f2)
+  while [ "$minor" -gt 0 ]; do
+    if elixir_satisfies "1.$minor.999" "$requirement"; then
+      echo "1.$minor"
+      return 0
+    fi
+    minor=$((minor - 1))
+  done
+  exact=$(echo "$requirement" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+  case "$requirement" in
+    [0-9]*|==*) echo "$exact" ;;
+    *) echo "$exact" | cut -d. -f1,2 ;;
+  esac
+}
+
 # Detect Elixir version
 detect_elixir_version() {
   local version=""
@@ -751,9 +842,35 @@ detect_elixir_version() {
     fi
   fi
 
+  version=$(elixir_config_version elixir)
+  if [ -n "$version" ]; then
+    echo "$version"
+    return 0
+  fi
+
+  version=$(elixir_requirement)
+  if [ -n "$version" ]; then
+    resolve_elixir_requirement "$version" "1.20.5"
+    return 0
+  fi
+
   # Default version if nothing specified
   echo "${PREVIOUS_VERSION:-1.20.5}"
   return 0
+}
+
+detect_elixir_image_version() {
+  local version otp
+  version=$(detect_elixir_version)
+  otp=$(detect_erlang_version | sed -nE 's/^(OTP-)?([0-9]+).*/\2/p')
+  if [ -n "$otp" ] && [ "$version" != "undeclared" ]; then
+    [ "$version" = "$PREVIOUS_VERSION" ] && version="${version%-otp-*}"
+    case "$version" in
+      *-*) ;;
+      *) version="${version}-otp-${otp}" ;;
+    esac
+  fi
+  echo "$version"
 }
 
 # Detect Erlang version (for Elixir)
@@ -786,7 +903,7 @@ detect_erlang_version() {
   fi
 
   # Return empty - will use default compatible with Elixir version
-  echo ""
+  elixir_config_version erlang
   return 0
 }
 
@@ -1051,11 +1168,7 @@ case "$LANGUAGE" in
     detect_kotlin_version
     ;;
   elixir|Elixir)
-    detect_elixir_version
-    erlang_ver=$(detect_erlang_version)
-    if [ -n "$erlang_ver" ]; then
-      echo "$erlang_ver" >&2
-    fi
+    detect_elixir_image_version
     ;;
   erlang|Erlang)
     detect_erlang_version
@@ -1068,6 +1181,9 @@ case "$LANGUAGE" in
     ;;
   dotnet|.net|.NET|csharp)
     detect_dotnet_version
+    ;;
+  dotnet-runtime)
+    detect_dotnet_runtime_version
     ;;
   *)
     # If no language specified, try to detect all versions

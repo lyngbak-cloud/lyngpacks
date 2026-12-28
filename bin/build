@@ -1186,6 +1186,7 @@ else
   if [ "$LANG_NORMALIZED" != "nodejs" ] && [ "$LANG_NORMALIZED" != "node" ] && \
      [ "$LANG_NORMALIZED" != "bun" ] && [ "$LANG_NORMALIZED" != "deno" ]; then
     if [ -f "$EFFECTIVE_SOURCE_DIR/package.json" ] || \
+       { [ "$LANG_NORMALIZED" = "elixir" ] && [ -f "$EFFECTIVE_SOURCE_DIR/assets/package.json" ]; } || \
        { [ "$LANG_NORMALIZED" = "ruby" ] && grep -qE '^    (execjs|webpacker) \(' "$EFFECTIVE_SOURCE_DIR/Gemfile.lock" 2>/dev/null; }; then
       SECONDARY_LANG="nodejs"
       SECONDARY_VERSION=$(detect_app_version nodejs "$EFFECTIVE_SOURCE_DIR")
@@ -1199,6 +1200,14 @@ fi
 
 # Get version for building with official image
 VERSION=$(detect_app_version "$LANG_NORMALIZED" "$EFFECTIVE_SOURCE_DIR")
+case "$LANG_NORMALIZED" in
+  .net|dotnet|csharp)
+    DOTNET_RUNTIME_VERSION=$(LANGUAGE=dotnet-runtime DOTNET_VERSION="$VERSION" "$BUILDPACK_DIR/bin/detect-version" "$EFFECTIVE_SOURCE_DIR")
+    ;;
+  elixir)
+    elixir_warn_buildpack_hooks "$EFFECTIVE_SOURCE_DIR"
+    ;;
+esac
 
 # Show detected buildpacks
 if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ]; then
@@ -1216,7 +1225,7 @@ header "$LANGUAGE app detected"
 warn_unsupported_version() {
   local lang="$1" name="$2" version="${3#v}" oldest have want
   case "$version" in [0-9]*) ;; *) return 0 ;; esac
-  oldest=$(jq -r --arg l "$lang" '.[$l].lines // [] | first // empty' "$BUILDPACK_DIR/lib/versions.json" 2>/dev/null)
+  oldest=$(jq -r --arg l "$(version_language "$lang")" '.[$l].lines // [] | first // empty' "$BUILDPACK_DIR/lib/versions.json" 2>/dev/null)
   [ -n "$oldest" ] || return 0
   if [ "$oldest" = "${oldest%%.*}" ]; then
     have="${version%%.*}"
@@ -1561,7 +1570,7 @@ if [ "$USE_DHI" = "true" ]; then
       ;;
     .net|dotnet|csharp)
       BUILD_IMAGE="dhi.io/dotnet:${VERSION}-sdk"
-      RUNTIME_IMAGE="dhi.io/aspnetcore:${VERSION}"
+      RUNTIME_IMAGE="dhi.io/aspnetcore:${DOTNET_RUNTIME_VERSION}"
       ;;
     clojure)
       # DHI runtime available for Clojure (build uses official clojure image with lein)
@@ -1693,7 +1702,7 @@ else
       ;;
     .net|dotnet|csharp)
       BUILD_IMAGE="mcr.microsoft.com/dotnet/sdk:${VERSION}"
-      RUNTIME_IMAGE="mcr.microsoft.com/dotnet/aspnet:${VERSION}"
+      RUNTIME_IMAGE="mcr.microsoft.com/dotnet/aspnet:${DOTNET_RUNTIME_VERSION}"
       ;;
     elixir)
       BUILD_IMAGE="elixir:${VERSION}"
@@ -1740,6 +1749,10 @@ if [ -n "$REGISTRY_MIRROR" ]; then
   if [ -n "$SECONDARY_IMAGE" ]; then
     SECONDARY_IMAGE=$(rewrite_image "$SECONDARY_IMAGE")
   fi
+fi
+
+if [ "$LANG_NORMALIZED" = "elixir" ]; then
+  elixir_check_otp_image
 fi
 
 info ""
@@ -1886,6 +1899,9 @@ if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ] && [ "$LANG_NORMALIZED" != "ruby" ]; then
   for bp_lang in "${ADDITIONAL_LANGS[@]}"; do
     # Skip if this is the same as primary (shouldn't happen but safety check)
     if [ "$bp_lang" = "$LANG_NORMALIZED" ]; then
+      continue
+    fi
+    if [ "$LANG_NORMALIZED" = "elixir" ] && [ "$bp_lang" = "nodejs" ] && [ ! -f "$EFFECTIVE_SOURCE_DIR/package.json" ]; then
       continue
     fi
 
@@ -2305,6 +2321,8 @@ else
   fi
 
   if [ "$HAS_PROFILE_D" = true ]; then
+    PROFILE_EXEC="exec "
+    [[ "$WEB_PROCESS" == "cd "* ]] && PROFILE_EXEC=""
     # Include .profile.d sourcing in CMD
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER
 
@@ -2315,7 +2333,7 @@ ENV PORT=5000
 ENV DYNO=miget
 
 # Source .profile.d scripts before running app
-CMD ["sh", "-c", "for f in /app/.profile.d/*.sh; do [ -r \"\\\$f\" ] && . \"\\\$f\"; done; exec $WEB_PROCESS"]
+CMD ["sh", "-c", "for f in /app/.profile.d/*.sh; do [ -r \"\\\$f\" ] && . \"\\\$f\"; done; ${PROFILE_EXEC}$WEB_PROCESS"]
 DOCKERFILE_FOOTER
   else
     cat >> "$RUNTIME_DOCKERFILE" <<DOCKERFILE_FOOTER

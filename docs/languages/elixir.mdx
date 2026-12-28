@@ -20,7 +20,13 @@ Elixir version is resolved in the following priority order:
 |--------|---------|
 | `.elixir-version` | `1.18.4` |
 | `.tool-versions` (asdf) | `elixir 1.18.4` |
+| `elixir_buildpack.config` | `elixir_version=1.18.4` |
+| `mix.exs` | `elixir: "~> 1.18"` |
 | Default | `1.20.5` |
+
+A `mix.exs` requirement keeps the version of the last build while it satisfies the requirement. Otherwise the default is used if it satisfies it, or the newest release line that does.
+
+Only the versions are read from `elixir_buildpack.config`. Its hooks are not run; the build prints a warning when it finds them.
 
 ### Erlang/OTP Version
 
@@ -30,10 +36,11 @@ Erlang version is resolved from:
 |--------|---------|
 | `.erlang-version` | `27.0` |
 | `.tool-versions` (asdf) | `erlang 27.0` |
-| Default | Auto-compatible with Elixir version |
+| `elixir_buildpack.config` | `erlang_version=27.0` |
+| Default | The Elixir image's own version |
 
 <Note>
-If no Erlang version is specified, the Elixir Docker image's bundled Erlang/OTP version is used, which is guaranteed to be compatible.
+The major version selects the image (`elixir:1.18.4-otp-27`). If no such image is published, the build warns and uses the Elixir image's own Erlang/OTP version.
 </Note>
 
 ## Build Process
@@ -77,18 +84,16 @@ COPY --from=builder --chown=1000:1000 /build /app
 
 If `mix.exs` contains a `:phoenix` dependency, Lyngpacks automatically:
 
-1. Compiles assets using `mix assets.deploy` (or falls back to npm-based asset pipeline)
-2. Runs `mix phx.digest` for static file fingerprinting
+1. Installs Node.js and runs `npm install` in `assets/` when `assets/package.json` exists
+2. Compiles and digests assets using `mix assets.deploy`, or `npm run deploy` and `mix phx.digest` for older npm-based projects
 
 If `mix.exs` references `:esbuild` or `:tailwind`, their binaries are installed together with the dependencies, so a source-only change does not download them again.
 
 ```dockerfile
 # Phoenix asset compilation
 RUN mix compile \
-    && if [ -d "assets" ]; then \
-      mix assets.deploy 2>/dev/null || \
-      (cd assets && npm install && npm run deploy && cd .. && mix phx.digest); \
-    fi
+    && (cd assets && npm install) \
+    && { mix assets.deploy || (cd assets && npm run deploy && cd .. && mix phx.digest); }
 ```
 
 ### Umbrella Project Detection
@@ -107,7 +112,7 @@ When releases are **not** used:
 
 - The Mix home (Hex archive and Rebar) ships in `/app/.mix`, with `MIX_HOME=/app/.mix` and `HEX_HOME=/app/.hex`
 - Git is installed at runtime (needed for git dependency verification)
-- `mix phx.server` is used as the run command
+- `mix phx.server` is used as the run command for Phoenix, and `mix run --no-halt` for other apps
 
 ## Run Command
 
@@ -115,15 +120,16 @@ The default run command depends on whether Mix releases are configured:
 
 | Configuration | Default Command |
 |--------------|----------------|
-| With releases | `/app/bin/{app_name} start` |
+| With releases | `_build/prod/rel/{release_name}/bin/{release_name} start` |
+| With releases (Phoenix) | `env PHX_SERVER=true _build/prod/rel/{release_name}/bin/{release_name} start` |
 | Without releases (Phoenix) | `mix phx.server` |
 | Without releases (plain) | `mix run --no-halt` |
 
 Override with `RUN_COMMAND` or a `Procfile`:
 
 ```text
-web: /app/bin/myapp start
-worker: /app/bin/myapp eval "MyApp.Worker.start()"
+web: env PHX_SERVER=true _build/prod/rel/myapp/bin/myapp start
+worker: _build/prod/rel/myapp/bin/myapp eval "MyApp.Worker.start()"
 ```
 
 ### Runtime Configuration
