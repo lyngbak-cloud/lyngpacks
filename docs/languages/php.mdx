@@ -108,7 +108,7 @@ Production PHP settings are written to `$PHP_INI_DIR/conf.d/zz-lyngpacks.ini` an
 | `display_errors` | `Off` |
 | `session.cookie_secure` | `1` |
 
-These can be overridden at runtime by setting the corresponding `PHP_INI_*` environment variable (e.g., `PHP_INI_MEMORY_LIMIT=512M`).
+These can be overridden at runtime by setting the corresponding `PHP_INI_*` environment variable (e.g., `PHP_INI_MEMORY_LIMIT=512M`). `PHP_INI_ERROR_REPORTING` must be a number: PHP does not evaluate constants such as `E_ALL` in environment variables.
 
 ## Caching
 
@@ -123,7 +123,9 @@ Dependencies are cached by copying `composer.json` and `composer.lock` before th
 | Lockfile change | Runs |
 
 ### BUILD_CACHE_DIR
+| `error_reporting` | `32767` (all errors) |
 
+| `session.cookie_samesite` | `Lax` |
 When `BUILD_CACHE_DIR` is set, Composer packages are cached at:
 
 | Cache Path | Contents |
