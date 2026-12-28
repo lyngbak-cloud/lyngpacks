@@ -512,6 +512,10 @@ detect_python_version() {
   return 0
 }
 
+go_version_value() {
+  echo "${1#go}" | grep -E '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || true
+}
+
 # Detect Go version
 detect_go_version() {
   local version=""
@@ -519,6 +523,12 @@ detect_go_version() {
   # Check GO_VERSION environment variable first
   if [ -n "$GO_VERSION" ]; then
     echo "$GO_VERSION"
+    return 0
+  fi
+
+  version=$(go_version_value "$GOVERSION")
+  if [ -n "$version" ]; then
+    echo "$version"
     return 0
   fi
 
@@ -534,6 +544,12 @@ detect_go_version() {
     version=$(grep -E "^go[[:space:]]+" "$BUILD_DIR/go.mod" | \
       awk '{print $2}' | \
       tr -d '[:space:]')
+
+    local heroku_version
+    heroku_version=$(go_version_value "$(awk '$1 == "//" && $2 == "+heroku" && $3 == "goVersion" { print $4; exit }' "$BUILD_DIR/go.mod")")
+    if [ -n "$heroku_version" ] && { [ -z "$version" ] || [ "$(version_number "$heroku_version")" -ge "$(version_number "${version%%[a-z]*}")" ]; }; then
+      version="$heroku_version"
+    fi
 
     if [ -n "$version" ]; then
       echo "$version"
@@ -805,33 +821,27 @@ detect_dotnet_runtime_version() {
 
 # Detect Rust version
 detect_rust_version() {
-  local version=""
+  local version="" default="1.100.1" file
 
   # Check RUSTUP_TOOLCHAIN environment variable first
-  if [ -n "$RUSTUP_TOOLCHAIN" ]; then
-    echo "$RUSTUP_TOOLCHAIN"
-    return 0
-  fi
+  version="$RUSTUP_TOOLCHAIN"
 
   # Check rust-toolchain or rust-toolchain.toml
-  if [ -f "$BUILD_DIR/rust-toolchain" ]; then
-    version=$(grep -v '^#' "$BUILD_DIR/rust-toolchain" | grep -v '^$' | head -1 | tr -d '[:space:]')
-    echo "$version"
-    return 0
-  fi
-
-  if [ -f "$BUILD_DIR/rust-toolchain.toml" ]; then
-    version=$(grep -E "^channel[[:space:]]*=" "$BUILD_DIR/rust-toolchain.toml" | \
-      sed -E 's/.*"([^"]+)".*/\1/' | \
-      tr -d '[:space:]')
-
-    if [ -n "$version" ]; then
-      echo "$version"
-      return 0
+  for file in rust-toolchain rust-toolchain.toml; do
+    [ -z "$version" ] && [ -f "$BUILD_DIR/$file" ] || continue
+    version=$(sed -nE "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" "$BUILD_DIR/$file" | head -1)
+    if [ -z "$version" ] && [ "$file" = "rust-toolchain" ] && ! grep -q '^[[:space:]]*\[' "$BUILD_DIR/$file"; then
+      version=$(grep -v '^#' "$BUILD_DIR/$file" | grep -v '^$' | head -1 | tr -d '[:space:]')
     fi
-  fi
+  done
 
-  echo "${PREVIOUS_VERSION:-1.100.1}"
+  if [ -z "$version" ]; then
+    echo "${PREVIOUS_VERSION:-$default}"
+  elif [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "$version"
+  else
+    echo "$default"
+  fi
   return 0
 }
 

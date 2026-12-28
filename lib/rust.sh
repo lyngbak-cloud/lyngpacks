@@ -70,6 +70,14 @@ RUN cargo --version
 EOF
   fi
 
+  if [ -n "$RUSTUP_TOOLCHAIN" ] && ! [[ "$RUSTUP_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    cat >> "$dockerfile" <<EOF
+
+ENV RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN}
+RUN cargo --version
+EOF
+  fi
+
   local mounts=""
   local clean_target=" target"
   if [ "$USE_CACHE_MOUNTS" = "true" ]; then
@@ -83,14 +91,22 @@ EOF
 
   local build_step
   local build_comment="# Build release binary"
+  local clean_binaries="{ find target/release -maxdepth 1 -type f -delete 2>/dev/null || true; }"
+  local save_binaries="mkdir -p .cargo-release \\
+    && { find target/release -maxdepth 1 -type f -perm -u+x -exec cp {} .cargo-release/ \\; 2>/dev/null || true; }"
   if [ -n "$build_command" ]; then
     build_comment="# Build with custom command"
     build_step="${build_command} \\
-    && { cp target/release/${binary_name} /build/app 2>/dev/null || cp target/release/* /build/ 2>/dev/null || true; }"
+    && { cp target/release/${binary_name} /build/app 2>/dev/null || cp target/release/* /build/ 2>/dev/null || true; } \\
+    && ${save_binaries}"
   else
-    build_step="cargo build --release \\
-    && cp target/release/${binary_name} /build/app"
+    build_step="{ [ ! -f app ] || rm app; } \\
+    && cargo build --release \\
+    && ${save_binaries} \\
+    && { [ -n \"\$(ls .cargo-release)\" ] || { echo \"cargo build produced no binary in target/release\"; exit 1; }; }"
   fi
+
+  local web_binary="${RUST_WEB_BINARY:-$binary_name}"
 
   cat >> "$dockerfile" <<EOF
 
@@ -98,12 +114,31 @@ EOF
 COPY . .
 
 ${build_comment}
-RUN ${mounts}${build_step} \\
+RUN ${mounts}${clean_binaries} \\
+    && ${build_step} \\
     && for dir in static public assets templates dist build; do \\
          if [ -d "\$dir" ]; then cp -r "\$dir" /build/; fi; \\
        done \\
     && (rm -rf src${clean_target} Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
+
+RUN mkdir -p target && rm -rf target/release && mv .cargo-release target/release \\
+    && for name in "${binary_name}" "${web_binary}" \$(ls target/release); do \\
+         if [ ! -e app ] && [ -f "target/release/\$name" ]; then ln -s "target/release/\$name" app; fi; \\
+       done \\
+    && { [ ! -d app ] || [ ! -f "target/release/${binary_name}" ] || [ -e "app/${binary_name}" ] || ln -s "../target/release/${binary_name}" app/; } \\
+    && { [ -z "${web_binary}" ] || [ -e "target/release/${web_binary}" ] || [ ! -f app ] || ln -s ../../app "target/release/${web_binary}"; }
 EOF
+}
+
+rust_runtime_packages() {
+  local build_dir="$1" packages=""
+  grep -q '^name = "pq-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="libpq5"
+  grep -q '^name = "mysqlclient-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="$packages libmariadb3"
+  echo "${packages# }"
+}
+
+rust_web_binary() {
+  echo "$1" | sed -nE 's#^(.*[[:space:]/])?target/release/([A-Za-z0-9_.-]+).*#\2#p'
 }
 
 # Generate runtime stage base for Rust

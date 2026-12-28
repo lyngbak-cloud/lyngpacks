@@ -47,16 +47,158 @@ go_detect_packages() {
   fi
 
   if [ -f "$build_dir/go.mod" ]; then
-    local heroku_install=$(grep -E "^//[[:space:]]*\+heroku[[:space:]]+install[[:space:]]+" "$build_dir/go.mod" | \
-      sed -E 's/^\/\/[[:space:]]*\+heroku[[:space:]]+install[[:space:]]+//' | head -1)
-    if [ -n "$heroku_install" ]; then
-      info "Using install directive from go.mod: $heroku_install"
-      echo "$heroku_install"
-      return
-    fi
+    grep -E "^//[[:space:]]*\+heroku[[:space:]]+install[[:space:]]+" "$build_dir/go.mod" | \
+      sed -E 's/^\/\/[[:space:]]*\+heroku[[:space:]]+install[[:space:]]+//' | head -1
+  fi
+}
+
+go_legacy_tool() {
+  local build_dir="$1"
+
+  [ -f "$build_dir/go.mod" ] && return 0
+  if [ -f "$build_dir/Godeps/Godeps.json" ]; then
+    echo "godep"
+  elif [ -f "$build_dir/glide.yaml" ]; then
+    echo "glide"
+  fi
+}
+
+go_exec_name() {
+  local path="$1" name
+  name=$(basename "$path")
+  if [[ "$name" =~ ^v([2-9]|[1-9][0-9]+)$ ]] && [ "$path" != "$name" ]; then
+    name=$(basename "$(dirname "$path")")
+  fi
+  echo "$name"
+}
+
+go_main_dirs() {
+  local build_dir="$1" file dir parent
+  (
+    cd "$build_dir" || exit 0
+    find . \( -path './vendor' -o -name testdata -o -name '.?*' -o -name '_*' \) -prune -o \
+      -type f -name '*.go' ! -name '*_test.go' -exec grep -lE '^package main([^A-Za-z0-9_]|$)' {} + 2>/dev/null | \
+      while IFS= read -r file; do
+        grep -qE '^//(go:build|[[:space:]]*\+build)[[:space:]]+ignore' "$file" && continue
+        dir=$(dirname "$file")
+        parent="$dir"
+        while [ "$parent" != "." ] && [ ! -f "$parent/go.mod" ]; do
+          parent=$(dirname "$parent")
+        done
+        [ "$parent" = "." ] && echo "$dir"
+      done | LC_ALL=C sort -u
+  )
+}
+
+go_root_binary() {
+  local build_dir="$1" name
+  name=$(go_detect_binary_name "$build_dir")
+  if [ -d "$build_dir/$name" ]; then
+    name="$name/$(go_exec_name "$(go_detect_module_name "$build_dir")")"
+  fi
+  echo "$name"
+}
+
+go_binaries() {
+  local build_dir="$1" module packages dirs dir spec root
+  local -a specs
+  module=$(go_detect_module_name "$build_dir")
+  packages=$(go_detect_packages "$build_dir")
+  root="./$(go_root_binary "$build_dir")"
+  dirs=$(go_main_dirs "$build_dir")
+  read -r -a specs <<< "${packages:-./...}"
+  for spec in "${specs[@]}"; do
+    spec="${spec#"$module"}"
+    spec="${spec#/}"
+    spec="./${spec#./}"
+    [ "$spec" = "./." ] && spec="./"
+    while IFS= read -r dir; do
+      case "$dir" in
+        "") continue ;;
+        .) dir="./" ;;
+      esac
+      if [ "${spec%/}" != "${dir%/}" ]; then
+        [[ "$spec" == *... ]] && [[ "$dir/" == "${spec%...}"* ]] || continue
+      fi
+      if [ "$dir" != "./" ]; then
+        echo "./bin/$(go_exec_name "$module/${dir#./}")"
+      elif [ -z "$packages" ] || [ "$packages" = "." ]; then
+        echo "$root"
+      else
+        echo "./bin/$(go_exec_name "$module")"
+      fi
+    done <<< "$dirs"
+  done
+}
+
+go_default_command() {
+  local build_dir="$1" binaries first
+  if [ -n "$BUILD_COMMAND" ]; then
+    echo "./app"
+    return
+  fi
+  binaries=$(go_binaries "$build_dir")
+  first=$(echo "$binaries" | head -1)
+  if [[ "$first" == ./bin/* ]] && echo "$binaries" | grep -qx './bin/web'; then
+    first="./bin/web"
+  fi
+  echo "${first:-./app}"
+}
+
+go_command_path() {
+  local build_dir="$1" name="$2" binaries
+  binaries=$(go_binaries "$build_dir")
+  if [ -z "$BUILD_COMMAND" ] && ! echo "$binaries" | grep -qxF "./$name" && echo "$binaries" | grep -qxF "./bin/$name"; then
+    echo "./bin/$name"
+  else
+    echo "./$name"
+  fi
+}
+
+go_needs_cgo() {
+  grep -qE '(github\.com/mattn/go-sqlite3|github\.com/confluentinc/confluent-kafka-go(/v2)?|github\.com/marcboeker/go-duckdb(/v2)?|github\.com/duckdb/duckdb-go(/v2)?)[[:space:]]+v' "$1/go.mod" 2>/dev/null
+}
+
+go_toolchain_setting() {
+  local value="$GOTOOLCHAIN"
+  if [ -z "$value" ] && [ -n "$BUILD_VARS" ]; then
+    value=$(echo "$BUILD_VARS" | jq -r '.GOTOOLCHAIN // .BUILD_VAR_GOTOOLCHAIN // empty' 2>/dev/null)
+  fi
+  [[ "$value" =~ ^[A-Za-z0-9.+_-]+$ ]] || value="auto"
+  echo "$value"
+}
+
+go_build_script() {
+  local build_dir="$1" packages="$2" ldflags="$3"
+  local build="go build -ldflags=\"${ldflags}\" ${GO_BUILD_FLAGS}"
+  local list="go list -find ${GO_BUILD_FLAGS} -f '{{if eq .Name \"main\"}}{{.ImportPath}}{{end}}'"
+  local root exec_name root_build others all
+  root=$(go_root_binary "$build_dir")
+  exec_name=$(go_exec_name "$(go_detect_module_name "$build_dir")")
+  root_build="${build} -o /build/$(go_detect_binary_name "$build_dir") . \\
+      && { mkdir -p bin; [ -e bin/${exec_name} ] || ln -s ../${root} bin/${exec_name}; true; }"
+
+  if [ "$packages" = "." ]; then
+    echo "$root_build"
+    return
+  fi
+  if [ -n "$packages" ]; then
+    echo "mkdir -p /build/bin \\
+    && ${build} -o /build/bin/ ${packages}"
+    return
   fi
 
-  echo "."
+  others="for pkg in \$(${list} ./... | grep -vxF \"\$(go list -find .)\"); do \\
+           if ${build} -o /tmp/go-bin/ \"\$pkg\"; then \\
+             for file in /tmp/go-bin/*; do [ -e \"bin/\${file##*/}\" ] || mv \"\$file\" bin/; done; \\
+           else echo \"WARNING: skipped \$pkg, it does not build\"; fi; \\
+           rm -rf /tmp/go-bin; \\
+         done"
+  all="mkdir -p /build/bin && ${build} -o /build/bin/ \$(${list} ./...)"
+  echo "if [ \"\$(go list -find ${GO_BUILD_FLAGS} -f '{{.Name}}' . 2>/dev/null)\" = main ]; then \\
+         ${root_build} \\
+      && { ${others}; true; }; \\
+       else ${all}; fi"
 }
 
 # Generate builder stage for Go
@@ -70,9 +212,9 @@ go_generate_builder() {
   local go_id=$(get_cache_id go)
   local gobuild_id=$(get_cache_id gobuild)
 
-  # Detect binary name and packages
-  local binary_name=$(go_detect_binary_name "$build_dir")
+  # Detect packages
   local packages=$(go_detect_packages "$build_dir")
+  [ -n "$packages" ] && info "Building Go packages: $packages"
 
   # Build ldflags for linker symbols
   local ldflags="-s -w"
@@ -98,11 +240,18 @@ go_generate_builder() {
     manifest_first=false
   fi
 
+  local cgo=0
+  if go_needs_cgo "$build_dir"; then
+    cgo=1
+    info "Enabling cgo, a dependency in go.mod needs it"
+  fi
+
   # Go build environment
-  cat >> "$dockerfile" <<'EOF'
+  cat >> "$dockerfile" <<EOF
 # Go build environment
-ENV CGO_ENABLED=0
+ENV CGO_ENABLED=\${CGO_ENABLED:-${cgo}}
 ENV GOOS=linux
+ENV GOTOOLCHAIN=$(go_toolchain_setting)
 EOF
 
   if [ "$manifest_first" = "true" ]; then
@@ -138,29 +287,14 @@ RUN --mount=type=cache,id=${go_id},target=/go/pkg/mod,sharing=shared \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
     else
-      # Build based on package spec
-      if [ "$packages" = "." ]; then
-        # Single package build
-        cat >> "$dockerfile" <<EOF
+      cat >> "$dockerfile" <<EOF
 
-# Build static binary and cleanup source files
+# Build binaries and cleanup source files
 RUN --mount=type=cache,id=${go_id},target=/go/pkg/mod,sharing=shared \\
     --mount=type=cache,id=${gobuild_id},target=/root/.cache/go-build,sharing=shared \\
-    ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/${binary_name} .${post_compile} \\
+    ${pre_compile}$(go_build_script "$build_dir" "$packages" "$ldflags")${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
-      else
-        # Multiple packages or pattern (./cmd/...)
-        cat >> "$dockerfile" <<EOF
-
-# Build multiple binaries and cleanup source files
-RUN --mount=type=cache,id=${go_id},target=/go/pkg/mod,sharing=shared \\
-    --mount=type=cache,id=${gobuild_id},target=/root/.cache/go-build,sharing=shared \\
-    mkdir -p /build/bin \\
-    && ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/bin/ ${packages}${post_compile} \\
-    && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
-EOF
-      fi
     fi
   else
     # No cache mounts
@@ -183,22 +317,12 @@ RUN ${pre_compile}${build_command}${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
     else
-      if [ "$packages" = "." ]; then
-        cat >> "$dockerfile" <<EOF
+      cat >> "$dockerfile" <<EOF
 
-# Build static binary and cleanup source files
-RUN ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/${binary_name} .${post_compile} \\
+# Build binaries and cleanup source files
+RUN ${pre_compile}$(go_build_script "$build_dir" "$packages" "$ldflags")${post_compile} \\
     && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
 EOF
-      else
-        cat >> "$dockerfile" <<EOF
-
-# Build multiple binaries and cleanup source files
-RUN mkdir -p /build/bin \\
-    && ${pre_compile}go build -ldflags="${ldflags}" ${GO_BUILD_FLAGS} -o /build/bin/ ${packages}${post_compile} \\
-    && (rm -rf .git .github .gitignore *.go go.mod go.sum vendor/ 2>/dev/null || true)
-EOF
-      fi
     fi
   fi
 }
