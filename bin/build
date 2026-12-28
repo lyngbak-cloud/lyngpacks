@@ -2114,6 +2114,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
   # - "./bin/<script>" -> "ruby bin/<script>" (shebang won't work)
   # - "bin/<script>" -> "ruby bin/<script>" (shebang won't work)
   if [[ "$LANG_NORMALIZED" == "ruby" ]]; then
+    DHI_WEB_PROCESS=$(echo "$DHI_WEB_PROCESS" | sed 's/\$PORT/5000/g; s/\$RACK_ENV/production/g')
     # Transform shebang scripts to ruby command (keep bundle exec prefix if present)
     if [[ "$DHI_WEB_PROCESS" == "bundle exec ./bin/"* ]]; then
       DHI_WEB_PROCESS="bundle exec ruby ${DHI_WEB_PROCESS#bundle exec ./}"
