@@ -318,6 +318,8 @@ EOF
     ruby_has_rails_assets "$build_dir" || on_load_error="echo 'Cannot load the Rakefile, skipping assets:precompile'"
     # Run each assets task only when the app defines it, then cleanup
     cat >> "$dockerfile" <<EOF
+ARG RAILS_ENV
+ARG DATABASE_URL
 ENV RAILS_ENV=\${RAILS_ENV:-${rails_env}}
 ENV RAILS_GROUPS=assets
 ENV SECRET_KEY_BASE=${build_secret_key_base}
