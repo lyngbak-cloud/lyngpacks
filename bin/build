@@ -1310,11 +1310,11 @@ fi
 if [ "$LANG_NORMALIZED" = "php" ]; then
   case "$WEB_PROCESS" in
     # heroku-php-apache2 <docroot> -> frankenphp php-server
-    heroku-php-apache2*|heroku-php-nginx*)
-      DOCROOT=$(echo "$WEB_PROCESS" | sed -E 's/^heroku-php-(apache2|nginx)[[:space:]]*//')
-      DOCROOT="${DOCROOT%/}"
-      [ -z "$DOCROOT" ] && DOCROOT="."
-      WEB_PROCESS="frankenphp php-server --listen :\$PORT -r $DOCROOT"
+    *heroku-php-apache2*|*heroku-php-nginx*)
+      if [[ "$WEB_PROCESS" =~ heroku-php-(apache2|nginx)[[:space:]]+-[CcFfi][[:space:]] ]]; then
+        warning "Apps run on FrankenPHP, so custom Apache, Nginx, PHP-FPM and php.ini files in the web command are ignored."
+      fi
+      WEB_PROCESS=$(php_translate_heroku_command "$WEB_PROCESS")
       ;;
     # php -S 0.0.0.0:$PORT -t <docroot> -> frankenphp php-server
     "php -S"*"-t "*)

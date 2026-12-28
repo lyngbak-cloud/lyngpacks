@@ -72,12 +72,29 @@ php_detect_webroot() {
   local build_dir="$1"
 
   for dir in web public html www; do
-    if [ -d "$build_dir/$dir" ]; then
+    if [ -f "$build_dir/$dir/index.php" ] || { [ -d "$build_dir/$dir" ] && [ ! -f "$build_dir/index.php" ]; }; then
       echo "$dir"
       return
     fi
   done
   echo "."
+}
+
+php_translate_heroku_command() {
+  local args docroot
+  [[ "$1" =~ ^(.*[[:space:]])?[^[:space:]]*heroku-php-(apache2|nginx)([[:space:]].*)?$ ]] || { echo "$1"; return; }
+  local prefix="${BASH_REMATCH[1]}"
+  read -r args <<< "${BASH_REMATCH[3]}"
+  while [[ "$args" == -* ]]; do
+    if [[ "$args" =~ ^-[CcFfilp][[:space:]] ]]; then
+      read -r _ _ args <<< "$args"
+    else
+      read -r _ args <<< "$args"
+    fi
+  done
+  read -r docroot args <<< "$args"
+  docroot="${docroot%/}"
+  echo "${prefix}frankenphp php-server --listen :\$PORT -r ${docroot:-.}${args:+ $args}"
 }
 
 php_composer_vendor_dir() {

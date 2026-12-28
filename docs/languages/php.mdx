@@ -90,6 +90,8 @@ frankenphp php-server --listen :$PORT -r public
 ```
 
 Override with `RUN_COMMAND` or a `Procfile`:
+When the project root has its own `index.php`, a directory is used only if it also contains an `index.php`.
+
 
 ```text
 web: frankenphp php-server --listen :$PORT -r public
@@ -104,6 +106,12 @@ Production PHP settings are written to `$PHP_INI_DIR/conf.d/zz-lyngpacks.ini` an
 | `memory_limit` | `256M` |
 | `max_execution_time` | `30` |
 | `upload_max_filesize` | `32M` |
+Heroku web commands such as `heroku-php-apache2 public/` and `vendor/bin/heroku-php-nginx -C nginx.conf public/` are translated to FrankenPHP with the same document root. Custom Apache, Nginx, PHP-FPM and `php.ini` files are ignored with a warning.
+
+<Note>
+`.htaccess` files have no effect. Requests that match no file go to `index.php`. Move other rules, such as redirects or access restrictions, into the application.
+</Note>
+
 | `opcache.enable` | `1` |
 | `display_errors` | `Off` |
 | `session.cookie_secure` | `1` |
