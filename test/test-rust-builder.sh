@@ -116,6 +116,12 @@ assert "web binary is read from the command" '[ "$(rust_web_binary "RUST_LOG=inf
 assert "no runtime packages by default" '[ -z "$(rust_runtime_packages "$TMP/ws")" ]'
 printf '[[package]]\nname = "mysqlclient-sys"\n\n[[package]]\nname = "pq-sys"\n\n[[package]]\nname = "libsqlite3-sys"\n' > "$TMP/ws/Cargo.lock"
 assert "database client libraries come from Cargo.lock" '[ "$(rust_runtime_packages "$TMP/ws")" = "libpq5 libmariadb3 libsqlite3-0" ]'
+mkdir -p "$TMP/unlocked/crates/db"
+echo '[workspace]' > "$TMP/unlocked/Cargo.toml"
+printf '[dependencies]\ndiesel = { version = "2", features = [\n  "postgres",\n  "sqlite",\n] }\n# "mysql"\n' > "$TMP/unlocked/crates/db/Cargo.toml"
+assert "without Cargo.lock they come from the Diesel features" '[ "$(rust_runtime_packages "$TMP/unlocked")" = "libpq5 libsqlite3-0" ]'
+printf '[dependencies]\nsqlx = { version = "0.8", features = ["postgres"] }\n' > "$TMP/unlocked/crates/db/Cargo.toml"
+assert "other crates with a postgres feature need no library" '[ -z "$(rust_runtime_packages "$TMP/unlocked")" ]'
 
 RUSTUP_TOOLCHAIN=nightly USE_CACHE_MOUNTS=true rust_generate_builder "$TMP/nightly" "$TMP/ws" "" >/dev/null
 assert "channel from the environment is installed" 'grep -qx "ENV RUSTUP_TOOLCHAIN=nightly" "$TMP/nightly" && grep -qx "RUN cargo --version" "$TMP/nightly"'

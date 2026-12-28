@@ -128,10 +128,18 @@ EOF
 }
 
 rust_runtime_packages() {
-  local build_dir="$1" packages=""
-  grep -q '^name = "pq-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="libpq5"
-  grep -q '^name = "mysqlclient-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="$packages libmariadb3"
-  grep -q '^name = "libsqlite3-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="$packages libsqlite3-0"
+  local build_dir="$1" packages="" crates
+  if [ -f "$build_dir/Cargo.lock" ]; then
+    crates=$(sed -nE 's/^name = "(pq-sys|mysqlclient-sys|libsqlite3-sys)"$/\1/p' "$build_dir/Cargo.lock")
+  else
+    crates=$(find "$build_dir" -maxdepth 4 -name Cargo.toml -not -path '*/target/*' -exec sed 's/#.*//' {} + 2>/dev/null)
+    if grep -qE '^[[:space:]]*diesel[[:space:]]*=|^\[.*dependencies\.diesel\]' <<< "$crates"; then
+      crates=$(sed -e 's/"postgres"/pq-sys/g' -e 's/"mysql"/mysqlclient-sys/g' -e 's/"sqlite"/libsqlite3-sys/g' <<< "$crates")
+    fi
+  fi
+  grep -q 'pq-sys' <<< "$crates" && packages="libpq5"
+  grep -q 'mysqlclient-sys' <<< "$crates" && packages="$packages libmariadb3"
+  grep -q 'libsqlite3-sys' <<< "$crates" && packages="$packages libsqlite3-0"
   echo "${packages# }"
 }
 
