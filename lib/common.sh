@@ -284,6 +284,17 @@ previous_version() {
   lang=$(version_language "$1")
   [ -n "$PREVIOUS_IMAGE_CONFIG" ] || return 0
 
+  if [ "$lang" = "elixir" ]; then
+    version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r '.Env // [] | .[]' | awk -F= '
+      $1 == "ELIXIR_VERSION" { sub(/^v/, "", $2); elixir = $2 }
+      $1 == "OTP_VERSION" { split($2, otp, ".") }
+      END { if (elixir != "") print elixir (otp[1] != "" ? "-otp-" otp[1] : "") }')
+    if [ -n "$version" ]; then
+      echo "$version"
+      return 0
+    fi
+  fi
+
   version=$(echo "$PREVIOUS_IMAGE_CONFIG" | jq -r --arg label "com.miget.version.$lang" '.Labels[$label] // empty')
   if [ -n "$version" ]; then
     echo "$version"
