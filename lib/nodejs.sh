@@ -74,6 +74,91 @@ nodejs_get_images() {
   fi
 }
 
+nodejs_declared_version() {
+  local build_dir="$1" pm="$2" request
+  request=$(jq -r --arg pm "$pm" 'if (.packageManager | type) == "string" and (.packageManager | startswith($pm + "@")) then (.packageManager | ltrimstr($pm + "@") | sub("\\+.*$"; "")) elif (.engines[$pm]? | type) == "string" then .engines[$pm] else "" end' "$build_dir/package.json" 2>/dev/null)
+  if [ -n "$request" ] && ! [[ "$request" =~ ^[0-9A-Za-z.^~\<\>=|*\ -]+$ ]]; then
+    warning "Ignoring $pm version request '${request}': not a version range" >&2
+    request=""
+  fi
+  echo "$request"
+}
+
+nodejs_resolve_package_manager() {
+  local build_dir="$1" request major
+  NODEJS_PM_PACKAGE=""
+  NODEJS_YARN_BERRY="false"
+  NODEJS_YARN_PNP="false"
+
+  if [ -f "$build_dir/pnpm-lock.yaml" ]; then
+    request=$(nodejs_declared_version "$build_dir" pnpm)
+    NODEJS_PM_PACKAGE="pnpm${request:+@$request}"
+  elif [ -f "$build_dir/yarn.lock" ]; then
+    request=$(nodejs_declared_version "$build_dir" yarn)
+    major=$(echo "$request" | sed -nE 's/^[^0-9]*([0-9]+).*/\1/p')
+    if grep -qE '^yarnPath:' "$build_dir/.yarnrc.yml" 2>/dev/null; then
+      NODEJS_YARN_BERRY="true"
+      NODEJS_PM_PACKAGE="yarn@1.22.x"
+    elif [ "${major:-1}" -ge 2 ]; then
+      NODEJS_YARN_BERRY="true"
+      NODEJS_PM_PACKAGE="@yarnpkg/cli-dist@$request"
+    else
+      NODEJS_PM_PACKAGE="yarn@${request:-1.22.x}"
+    fi
+    if [ "$NODEJS_YARN_BERRY" = "true" ] && ! grep -qE "^nodeLinker:[[:space:]]*[\"']?node-modules" "$build_dir/.yarnrc.yml" 2>/dev/null; then
+      NODEJS_YARN_PNP="true"
+    fi
+  fi
+}
+
+nodejs_generate_package_manager() {
+  local dockerfile="$1"
+  [ -n "$NODEJS_PM_PACKAGE" ] || return 0
+  cat >> "$dockerfile" <<EOF
+RUN npm install -g --prefix /opt/npm "${NODEJS_PM_PACKAGE}" && mkdir -p /opt/npm-bin && ln -sf /opt/npm/bin/* /opt/npm-bin/
+ENV PATH="/opt/npm-bin:\${PATH}"
+EOF
+  if [ "$NODEJS_YARN_PNP" = "true" ]; then
+    echo 'ENV YARN_ENABLE_GLOBAL_CACHE=false' >> "$dockerfile"
+  fi
+}
+
+nodejs_yarn_install() {
+  if [ "$NODEJS_YARN_BERRY" = "true" ]; then
+    echo "yarn install --immutable"
+  else
+    echo "yarn install --frozen-lockfile --production=false --ignore-engines"
+  fi
+}
+
+nodejs_yarn_prune() {
+  local build_dir="$1"
+  if [ "$NODEJS_YARN_BERRY" != "true" ]; then
+    echo "yarn install --production --frozen-lockfile --ignore-scripts --ignore-engines"
+  elif nodejs_has_install_scripts "$build_dir" || jq -e '.workspaces != null' "$build_dir/package.json" >/dev/null 2>&1; then
+    echo "true"
+  else
+    echo "if yarn workspaces focus --help >/dev/null 2>&1; then yarn workspaces focus --all --production; fi"
+  fi
+}
+
+nodejs_has_install_scripts() {
+  jq -e '(.scripts // {}) | keys | any(IN("preinstall", "install", "postinstall", "prepare"))' "$1/package.json" >/dev/null 2>&1
+}
+
+nodejs_install_needs_source() {
+  local build_dir="$1"
+  [ "$NODEJS_YARN_BERRY" = "true" ] && return 0
+  [ -f "$build_dir/pnpm-workspace.yaml" ] || [ -f "$build_dir/.pnpmfile.cjs" ] && return 0
+  nodejs_has_install_scripts "$build_dir" && return 0
+  jq -e '
+    .workspaces != null
+    or .pnpm.patchedDependencies != null
+    or .scripts["heroku-prebuild"] != null
+    or ([.dependencies, .devDependencies, .optionalDependencies] | map(select(type == "object") | to_entries[] | .value | strings | test("^(file|link):")) | any)
+  ' "$build_dir/package.json" >/dev/null 2>&1
+}
+
 # Generate builder stage for Node.js
 # Args: dockerfile_path, build_dir, build_command
 nodejs_generate_builder() {
@@ -112,21 +197,36 @@ EOF
     printf '%s\nENV PATH="/opt/npm-bin:${PATH}"\n' "$npm_step" >> "$dockerfile"
   fi
 
-  local install="if [ -f package-lock.json ]; then npm ci --include=dev; \\
-    elif [ -f yarn.lock ]; then (command -v yarn || npm install -g yarn) && (yarn install --frozen-lockfile || yarn install); \\
-    elif [ -f pnpm-lock.yaml ]; then (command -v pnpm || npm install -g pnpm) && (pnpm install --frozen-lockfile || pnpm install); \\
+  nodejs_resolve_package_manager "$build_dir"
+  if [ -n "$NODEJS_PM_PACKAGE" ]; then
+    NODEJS_NPM_INSTALLED="true"
+    nodejs_generate_package_manager "$dockerfile"
+  fi
+
+  local yarn_install=$(nodejs_yarn_install)
+  if [ "$NODEJS_YARN_BERRY" != "true" ]; then
+    yarn_install="(${yarn_install} || yarn install --production=false --ignore-engines)"
+  fi
+  local script_runner="npm run"
+  [ "$NODEJS_YARN_BERRY" = "true" ] && script_runner="yarn run"
+
+  local install="if grep -q '\"heroku-prebuild\"' package.json 2>/dev/null; then npm run heroku-prebuild; fi \\
+    && if [ -f package-lock.json ]; then npm ci --include=dev; \\
+    elif [ -f yarn.lock ]; then ${yarn_install}; \\
+    elif [ -f pnpm-lock.yaml ]; then (pnpm install --frozen-lockfile --prod=false || pnpm install --prod=false); \\
     else npm install --include=dev; fi"
 
   local build="$build_command"
   if [ -z "$build" ]; then
-    build='if grep -q '"'"'"heroku-postbuild"'"'"' package.json 2>/dev/null; then npm run heroku-postbuild; \
-    elif grep -q '"'"'"build"'"'"' package.json 2>/dev/null; then npm run build; fi'
+    build="if grep -q '\"heroku-postbuild\"' package.json 2>/dev/null; then ${script_runner} heroku-postbuild; \\
+    elif grep -q '\"build\"' package.json 2>/dev/null; then ${script_runner} build; fi"
   fi
 
-  local prune='if [ -f package-lock.json ]; then npm prune --omit=dev --include=prod; \
-       elif [ -f yarn.lock ]; then yarn install --production --frozen-lockfile --ignore-scripts; \
-       elif [ -f pnpm-lock.yaml ]; then pnpm prune --prod; fi \
-    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)'
+  local prune="if [ -f package-lock.json ]; then npm prune --omit=dev --include=prod; \\
+       elif [ -f yarn.lock ]; then $(nodejs_yarn_prune "$build_dir"); \\
+       elif [ -f pnpm-lock.yaml ]; then (pnpm prune --prod --ignore-scripts || pnpm prune --prod); fi \\
+    && if grep -q '\"heroku-cleanup\"' package.json 2>/dev/null; then ${script_runner} heroku-cleanup; fi \\
+    && (rm -rf .git .github .gitignore test tests spec __tests__ coverage .nyc_output .cache 2>/dev/null || true)"
 
   local mounts=""
   local restore=""
@@ -209,6 +309,9 @@ nodejs_generate_runtime() {
       printf '%s\n' "COPY --from=builder /opt/npm /opt/npm" "COPY --from=builder /opt/npm-bin /opt/npm-bin" >> "$dockerfile"
     fi
     echo 'ENV PATH="/opt/npm-bin:${PATH}"' >> "$dockerfile"
+  fi
+  if [[ "$NODEJS_PM_PACKAGE" == pnpm* ]]; then
+    echo 'ENV pnpm_config_verify_deps_before_run=warn' >> "$dockerfile"
   fi
 
   cat >> "$dockerfile" <<'EOF'
