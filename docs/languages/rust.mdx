@@ -21,6 +21,8 @@ Rust version is resolved in this order:
 | 3 | `channel` in `rust-toolchain.toml` | `channel = "1.92.0"` |
 | 4 | Default | `1.100.1` |
 
+An app without a declared version stays on the version of its last build if it has a `Cargo.lock`. Without one, Cargo picks the newest dependencies, so the default version is used.
+
 Both files may use the TOML format. For channels that are not a version number, such as `stable` or `nightly-2026-06-01`, the build starts from the default image and `rustup` installs the channel.
 
 ## Build Process

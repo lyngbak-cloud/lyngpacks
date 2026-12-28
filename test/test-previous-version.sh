@@ -69,10 +69,13 @@ assert "new app: no retry" '[ "$(grep -c x "$TMP/calls")" -eq 1 ]'
 assert "outage: warns" 'load_previous_image r.io/ns/app:1 2>&1 | grep -q "Cannot read"'
 assert "outage: retries" '[ "$(grep -c x "$TMP/calls")" -eq 3 ]'
 
-mkdir -p "$TMP/none" "$TMP/pinned"
+mkdir -p "$TMP/none" "$TMP/pinned" "$TMP/unlocked"
+touch "$TMP/none/Cargo.lock"
 echo 1.90.0 > "$TMP/pinned/rust-toolchain"
 image '{"config":{"Labels":{"com.miget.version.rust":"1.92.0"}}}'
 assert "undeclared app keeps its version" '[ "$(detect_app_version rust "$TMP/none")" = 1.92.0 ]'
+assert "Rust app without Cargo.lock uses the default" '[ "$(detect_app_version rust "$TMP/unlocked")" = 1.100.1 ]'
+assert "Rust app without Cargo.lock is warned" 'warn_undeclared_version rust Rust 1.100.1 "$TMP/unlocked" | grep "Using 1.100.1" >/dev/null'
 assert "undeclared app is warned" 'warn_undeclared_version rust Rust 1.92.0 "$TMP/none" | grep "same version as the last build: 1.92.0" >/dev/null'
 assert "declared app uses its own version" '[ "$(detect_app_version rust "$TMP/pinned")" = 1.90.0 ]'
 assert "declared app is not warned" '[ -z "$(warn_undeclared_version rust Rust 1.90.0 "$TMP/pinned")" ]'
