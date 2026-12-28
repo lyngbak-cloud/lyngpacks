@@ -95,7 +95,7 @@ Rails apps with Webpack, esbuild, or Vite for JavaScript bundling:
 BUILDPACKS=ruby,nodejs
 ```
 
-This installs Node.js dependencies (`npm install` or `yarn install`) and runs the build command (`npm run build`) before the Ruby app is finalized.
+This installs Node.js dependencies with npm, yarn or pnpm, using the project's `.npmrc` or `.yarnrc.yml`, and runs the build command (`npm run build`) before the Ruby app is finalized.
 
 ### Ruby + Python (AI/ML)
 

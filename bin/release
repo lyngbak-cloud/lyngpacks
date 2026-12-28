@@ -52,6 +52,8 @@ case "$LANG_NORMALIZED" in
     elif [ -f "$BUILD_DIR/package.json" ]; then
       if grep -q '"start"' "$BUILD_DIR/package.json"; then
         DEFAULT_WEB_PROCESS="npm start"
+      elif [ ! -f "$BUILD_DIR/index.js" ] && [ -f "$BUILD_DIR/server.js" ]; then
+        DEFAULT_WEB_PROCESS="node server.js"
       else
         DEFAULT_WEB_PROCESS="node index.js"
       fi
