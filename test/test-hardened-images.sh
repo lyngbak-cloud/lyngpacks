@@ -67,5 +67,19 @@ check "an unpublished Bun version uses the newest 1.x" 'FROM dhi.io/bun:1'
 echo 1.4.2 > "$TMP/app/.bun-version"
 check "a published Bun version is kept" 'FROM dhi.io/bun:1.4.2'
 
+app
+printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "$TMP/app/Cargo.toml"
+mkdir "$TMP/app/src"
+echo 'fn main() {}' > "$TMP/app/src/main.rs"
+check "Rust builds get the find command" 'RUN apt-get update && apt-get install -y --no-install-recommends findutils \'
+printf 'name = "demo"\nname = "pq-sys"\n' > "$TMP/app/Cargo.lock"
+check "Diesel builds get the Postgres headers" 'RUN apt-get update && apt-get install -y --no-install-recommends findutils pkg-config libpq-dev \'
+check "Diesel apps get the Postgres library" 'COPY --from=builder /opt/runtime-libs/ /usr/lib/'
+
+app
+echo 'psycopg2' > "$TMP/app/requirements.txt"
+check "psycopg2 builds get a compiler and headers" 'RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config libpq-dev \'
+check "psycopg2 apps get the Postgres library" 'COPY --from=builder /opt/runtime-libs/ /usr/lib/'
+
 echo "Results: $PASSED/$((PASSED + FAILED)) passed"
 [ "$FAILED" -eq 0 ]

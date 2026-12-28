@@ -134,6 +134,7 @@ python_generate_builder() {
   local dockerfile="$1"
   local build_dir="$2"
   local build_command="$3"
+  local is_dhi="${4:-false}"
 
   local pm full_source=false
   pm=$(python_package_manager "$build_dir")
@@ -159,6 +160,11 @@ python_generate_builder() {
 ENV PYTHONUNBUFFERED=1
 ENV LANG=en_US.UTF-8
 EOF
+
+  if [ "$is_dhi" = "true" ]; then
+    python_detect_dependencies "$build_dir"
+    hardened_library_steps ${PYTHON_APT_PACKAGES:+build-essential pkg-config} $PYTHON_APT_PACKAGES >> "$dockerfile"
+  fi
 
   local venv activate install finish=""
   if [ "$pm" = "uv" ]; then
@@ -286,6 +292,9 @@ python_generate_runtime_base() {
 # Runtime stage (Docker Hardened Image - uses ${dhi_user} user)
 FROM ${runtime_image}
 DOCKERFILE_FOOTER
+    if grep -q '/opt/runtime-libs' "$dockerfile"; then
+      echo "COPY --from=builder /opt/runtime-libs/ /usr/lib/" >> "$dockerfile"
+    fi
   else
     python_detect_dependencies "$build_dir"
 

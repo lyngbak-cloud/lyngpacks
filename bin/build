@@ -1837,7 +1837,7 @@ case "$LANG_NORMALIZED" in
     if [ "$SECONDARY_LANG" = "nodejs" ] && [ -f "$EFFECTIVE_SOURCE_DIR/package.json" ]; then
       buildpack_generate_deps "$RUNTIME_DOCKERFILE" "nodejs" "$EFFECTIVE_SOURCE_DIR"
     fi
-    python_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
+    python_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND" "$USE_DHI"
     ;;
   ruby)
     # Pass USE_DHI to install dev packages for native gem compilation in DHI builds
@@ -1851,7 +1851,7 @@ case "$LANG_NORMALIZED" in
     go_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
     ;;
   rust)
-    rust_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
+    rust_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND" "$USE_DHI"
     ;;
   php)
     php_generate_builder "$RUNTIME_DOCKERFILE" "$EFFECTIVE_SOURCE_DIR" "$BUILD_COMMAND"
@@ -1939,8 +1939,8 @@ fi
 RUNTIME_PACKAGES_STEP=""
 if [ "$LANG_NORMALIZED" = "rust" ]; then
   RUST_RUNTIME_PACKAGES=$(rust_runtime_packages "$EFFECTIVE_SOURCE_DIR")
-  if [ -n "$RUST_RUNTIME_PACKAGES" ] && [ "$IS_DHI_IMAGE" = true ]; then
-    warning "Hardened images do not include $RUST_RUNTIME_PACKAGES, which this app needs at runtime"
+  if [ "$IS_DHI_IMAGE" = true ]; then
+    grep -q '/opt/runtime-libs' "$RUNTIME_DOCKERFILE" && RUNTIME_PACKAGES_STEP="COPY --from=builder /opt/runtime-libs/ /usr/lib/"
   elif [ -n "$RUST_RUNTIME_PACKAGES" ]; then
     info "Installing runtime libraries: $RUST_RUNTIME_PACKAGES"
     RUNTIME_PACKAGES_STEP="
@@ -1965,7 +1965,7 @@ if [ "$IS_DHI_IMAGE" = true ]; then
 
 # Runtime stage (Docker Hardened Image - uses ${DHI_USER} user)
 FROM ${RUNTIME_IMAGE}
-
+${RUNTIME_PACKAGES_STEP}
 WORKDIR /app
 ${NODE_NPM_COPIES}COPY --from=builder --chown=${DHI_USER}:${DHI_USER} /build /app
 DOCKERFILE_FOOTER

@@ -40,6 +40,7 @@ rust_generate_builder() {
   local dockerfile="$1"
   local build_dir="$2"
   local build_command="$3"
+  local is_dhi="${4:-false}"
 
   # Get per-app cache IDs for BuildKit PVC cache
   local cargo_id=$(get_cache_id cargo)
@@ -56,6 +57,12 @@ rust_generate_builder() {
 ENV CARGO_HOME=/usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup
 EOF
+
+  if [ "$is_dhi" = "true" ]; then
+    local libraries=$(rust_runtime_packages "$build_dir")
+    grep -q '^name = "openssl-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && libraries="$libraries libssl3"
+    hardened_library_steps findutils ${libraries:+pkg-config} $libraries >> "$dockerfile"
+  fi
 
   local toolchain_files=""
   local f

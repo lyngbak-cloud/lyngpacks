@@ -369,3 +369,41 @@ add_version_label() {
   [ -n "$2" ] && BUILD_LABEL_FLAGS+=(--label "com.miget.version.$(version_language "$1")=$2")
   return 0
 }
+
+collect_shared_libraries() {
+  local pattern libraries=""
+  for pattern in "$@"; do
+    libraries="$libraries /usr/lib/*/$pattern"
+  done
+  cat <<EOF
+RUN mkdir -p /opt/runtime-libs \\
+    && for lib in \$(ls${libraries} 2>/dev/null); do \\
+         cp -L "\$lib" /opt/runtime-libs/; \\
+         ldd "\$lib" | while read -r name arrow path rest; do \\
+           case "\$name:\$path" in libc.so.6:*|libm.so.6:*) ;; *:/*) cp -L "\$path" /opt/runtime-libs/ ;; esac; \\
+         done; \\
+       done
+EOF
+}
+
+hardened_library_steps() {
+  local dev_packages="" patterns="" package
+  for package in "$@"; do
+    case "$package" in
+      libpq5) dev_packages="$dev_packages libpq-dev"; patterns="$patterns libpq.so.5" ;;
+      libmariadb3) dev_packages="$dev_packages default-libmysqlclient-dev"; patterns="$patterns libmariadb.so.3" ;;
+      libsqlite3-0) dev_packages="$dev_packages libsqlite3-dev"; patterns="$patterns libsqlite3.so.0" ;;
+      libssl3) dev_packages="$dev_packages libssl-dev"; patterns="$patterns libssl.so.3" ;;
+      libxml2) dev_packages="$dev_packages libxml2-dev"; patterns="$patterns libxml2.so.*" ;;
+      libxslt1.1) dev_packages="$dev_packages libxslt1-dev"; patterns="$patterns libxslt.so.1 libexslt.so.0" ;;
+      *) dev_packages="$dev_packages $package" ;;
+    esac
+  done
+  [ -n "$dev_packages" ] || return 0
+  cat <<EOF
+
+RUN apt-get update && apt-get install -y --no-install-recommends${dev_packages} \\
+    && rm -rf /var/lib/apt/lists/*
+EOF
+  [ -z "$patterns" ] || collect_shared_libraries $patterns
+}
