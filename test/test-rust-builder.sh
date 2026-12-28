@@ -117,6 +117,11 @@ assert "no runtime packages by default" '[ -z "$(rust_runtime_packages "$TMP/ws"
 printf '[[package]]\nname = "mysqlclient-sys"\n\n[[package]]\nname = "pq-sys"\n\n[[package]]\nname = "libsqlite3-sys"\n' > "$TMP/ws/Cargo.lock"
 assert "database client libraries come from Cargo.lock" '[ "$(rust_runtime_packages "$TMP/ws")" = "libpq5 libmariadb3 libsqlite3-0" ]'
 
+rm -f "$TMP/ws/Cargo.lock"
+rust_generate_builder "$TMP/unlocked" "$TMP/ws" "" >/dev/null
+touch "$TMP/ws/Cargo.lock"
+rust_generate_builder "$TMP/locked" "$TMP/ws" "" >/dev/null
+assert "without Cargo.lock dependencies match the Rust version" 'grep -q "^ENV CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback$" "$TMP/unlocked" && ! grep -q CARGO_RESOLVER "$TMP/locked"'
 RUSTUP_TOOLCHAIN=nightly USE_CACHE_MOUNTS=true rust_generate_builder "$TMP/nightly" "$TMP/ws" "" >/dev/null
 assert "channel from the environment is installed" 'grep -qx "ENV RUSTUP_TOOLCHAIN=nightly" "$TMP/nightly" && grep -qx "RUN cargo --version" "$TMP/nightly"'
 

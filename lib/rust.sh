@@ -56,6 +56,9 @@ rust_generate_builder() {
 ENV CARGO_HOME=/usr/local/cargo
 ENV RUSTUP_HOME=/usr/local/rustup
 EOF
+  if [ ! -f "$build_dir/Cargo.lock" ]; then
+    echo "ENV CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback" >> "$dockerfile"
+  fi
 
   local toolchain_files=""
   local f
