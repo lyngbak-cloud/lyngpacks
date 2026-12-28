@@ -1186,6 +1186,7 @@ else
   if [ "$LANG_NORMALIZED" != "nodejs" ] && [ "$LANG_NORMALIZED" != "node" ] && \
      [ "$LANG_NORMALIZED" != "bun" ] && [ "$LANG_NORMALIZED" != "deno" ]; then
     if [ -f "$EFFECTIVE_SOURCE_DIR/package.json" ] || \
+       { [ "$LANG_NORMALIZED" = "elixir" ] && [ -f "$EFFECTIVE_SOURCE_DIR/assets/package.json" ]; } || \
        { [ "$LANG_NORMALIZED" = "ruby" ] && grep -qE '^    (execjs|webpacker) \(' "$EFFECTIVE_SOURCE_DIR/Gemfile.lock" 2>/dev/null; }; then
       SECONDARY_LANG="nodejs"
       SECONDARY_VERSION=$(detect_app_version nodejs "$EFFECTIVE_SOURCE_DIR")
@@ -1202,6 +1203,9 @@ VERSION=$(detect_app_version "$LANG_NORMALIZED" "$EFFECTIVE_SOURCE_DIR")
 case "$LANG_NORMALIZED" in
   .net|dotnet|csharp)
     DOTNET_RUNTIME_VERSION=$(LANGUAGE=dotnet-runtime DOTNET_VERSION="$VERSION" "$BUILDPACK_DIR/bin/detect-version" "$EFFECTIVE_SOURCE_DIR")
+    ;;
+  elixir)
+    elixir_warn_buildpack_hooks "$EFFECTIVE_SOURCE_DIR"
     ;;
 esac
 
@@ -1747,6 +1751,10 @@ if [ -n "$REGISTRY_MIRROR" ]; then
   fi
 fi
 
+if [ "$LANG_NORMALIZED" = "elixir" ]; then
+  elixir_check_otp_image
+fi
+
 info ""
 info "Build image:   $BUILD_IMAGE"
 info "Runtime image: $RUNTIME_IMAGE"
@@ -1891,6 +1899,9 @@ if [ ${#ADDITIONAL_LANGS[@]} -gt 0 ] && [ "$LANG_NORMALIZED" != "ruby" ]; then
   for bp_lang in "${ADDITIONAL_LANGS[@]}"; do
     # Skip if this is the same as primary (shouldn't happen but safety check)
     if [ "$bp_lang" = "$LANG_NORMALIZED" ]; then
+      continue
+    fi
+    if [ "$LANG_NORMALIZED" = "elixir" ] && [ "$bp_lang" = "nodejs" ] && [ ! -f "$EFFECTIVE_SOURCE_DIR/package.json" ]; then
       continue
     fi
 

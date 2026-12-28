@@ -650,6 +650,70 @@ detect_rust_version() {
   return 0
 }
 
+elixir_config_version() {
+  sed -nE "s/^[[:space:]]*$1_version=[\"']?v?([0-9]+(\.[0-9]+)*).*/\1/p" "$BUILD_DIR/elixir_buildpack.config" 2>/dev/null | tail -1
+}
+
+elixir_requirement() {
+  grep -v '^[[:space:]]*#' "$BUILD_DIR/mix.exs" 2>/dev/null | \
+    grep -oE '(^|[^a-z_:])elixir:[[:space:]]*"[^"]+"' | head -1 | sed -E 's/.*"([^"]+)"/\1/'
+}
+
+elixir_satisfies() {
+  awk -v version="$1" -v requirement="$2" '
+    function number(v, p) { split(v, p, "."); return p[1] * 1000000 + p[2] * 1000 + p[3] }
+    BEGIN {
+      sub(/-.*/, "", version)
+      have = number(version)
+      groups = split(requirement, group, / +or +/)
+      for (g = 1; g <= groups; g++) {
+        ok = 1
+        terms = split(group[g], term, / +and +/)
+        for (t = 1; t <= terms; t++) {
+          op = term[t]; gsub(/[^<>=~!]/, "", op)
+          v = term[t]; gsub(/[<>=~! ]/, "", v); sub(/-.*/, "", v)
+          want = number(v)
+          parts = split(v, p, ".")
+          if (op == ">=") match_ok = have >= want
+          else if (op == ">") match_ok = have > want
+          else if (op == "<=") match_ok = have <= want
+          else if (op == "<") match_ok = have < want
+          else if (op == "!=") match_ok = have != want
+          else if (op == "~>") match_ok = have >= want && have < (parts >= 3 ? number(p[1] "." p[2] + 1) : number(p[1] + 1))
+          else match_ok = have == want
+          if (!match_ok) ok = 0
+        }
+        if (ok) exit 0
+      }
+      exit 1
+    }'
+}
+
+resolve_elixir_requirement() {
+  local requirement="$1" default="$2" minor exact
+  if [[ "$PREVIOUS_VERSION" == [0-9]* ]] && elixir_satisfies "$PREVIOUS_VERSION" "$requirement"; then
+    echo "$PREVIOUS_VERSION"
+    return 0
+  fi
+  if elixir_satisfies "$default" "$requirement"; then
+    echo "$default"
+    return 0
+  fi
+  minor=$(echo "$default" | cut -d. -f2)
+  while [ "$minor" -gt 0 ]; do
+    if elixir_satisfies "1.$minor.999" "$requirement"; then
+      echo "1.$minor"
+      return 0
+    fi
+    minor=$((minor - 1))
+  done
+  exact=$(echo "$requirement" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+  case "$requirement" in
+    [0-9]*|==*) echo "$exact" ;;
+    *) echo "$exact" | cut -d. -f1,2 ;;
+  esac
+}
+
 # Detect Elixir version
 detect_elixir_version() {
   local version=""
@@ -679,9 +743,35 @@ detect_elixir_version() {
     fi
   fi
 
+  version=$(elixir_config_version elixir)
+  if [ -n "$version" ]; then
+    echo "$version"
+    return 0
+  fi
+
+  version=$(elixir_requirement)
+  if [ -n "$version" ]; then
+    resolve_elixir_requirement "$version" "1.20.5"
+    return 0
+  fi
+
   # Default version if nothing specified
   echo "${PREVIOUS_VERSION:-1.20.5}"
   return 0
+}
+
+detect_elixir_image_version() {
+  local version otp
+  version=$(detect_elixir_version)
+  otp=$(detect_erlang_version | sed -nE 's/^(OTP-)?([0-9]+).*/\2/p')
+  if [ -n "$otp" ] && [ "$version" != "undeclared" ]; then
+    [ "$version" = "$PREVIOUS_VERSION" ] && version="${version%-otp-*}"
+    case "$version" in
+      *-*) ;;
+      *) version="${version}-otp-${otp}" ;;
+    esac
+  fi
+  echo "$version"
 }
 
 # Detect Erlang version (for Elixir)
@@ -714,7 +804,7 @@ detect_erlang_version() {
   fi
 
   # Return empty - will use default compatible with Elixir version
-  echo ""
+  elixir_config_version erlang
   return 0
 }
 
@@ -992,11 +1082,7 @@ case "$LANGUAGE" in
     detect_kotlin_version
     ;;
   elixir|Elixir)
-    detect_elixir_version
-    erlang_ver=$(detect_erlang_version)
-    if [ -n "$erlang_ver" ]; then
-      echo "$erlang_ver" >&2
-    fi
+    detect_elixir_image_version
     ;;
   erlang|Erlang)
     detect_erlang_version
