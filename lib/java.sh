@@ -271,7 +271,7 @@ java_generate_runtime() {
 
 # Java production environment
 ENV JAVA_OPTS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0"
-ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
+ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0"
 ENV HOME=/home/${dhi_user}
 
 # Switch to non-root user
@@ -282,7 +282,7 @@ EOF
 
 # Java production environment
 ENV JAVA_OPTS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0"
-ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
+ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0"
 ENV HOME=/home/miget
 
 # Switch to non-root user

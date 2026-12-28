@@ -1986,6 +1986,12 @@ case "$LANG_NORMALIZED" in
   java)
     java_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
     ;;
+  kotlin)
+    kotlin_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
+    ;;
+  scala)
+    scala_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER"
+    ;;
   clojure)
     clojure_generate_runtime "$RUNTIME_DOCKERFILE" "$IS_DHI_IMAGE" "$DHI_USER" "$EFFECTIVE_SOURCE_DIR"
     ;;

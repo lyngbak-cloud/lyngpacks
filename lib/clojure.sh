@@ -166,7 +166,7 @@ clojure_generate_runtime() {
 
 # Clojure/JVM production environment
 ENV JAVA_OPTS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0 -Dclojure.main.report=stderr"
-ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
+ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0"
 ENV LEIN_NO_DEV=yes
 ENV RING_ENV=production
 EOF

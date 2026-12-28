@@ -288,7 +288,7 @@ scala_generate_runtime() {
   cat >> "$dockerfile" <<'EOF'
 
 # Scala/JVM production environment
-ENV JAVA_OPTS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=80.0"
-ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8"
+ENV JAVA_OPTS="-Dfile.encoding=UTF-8"
+ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8 -XX:MaxRAMPercentage=60.0"
 EOF
 }
