@@ -389,6 +389,21 @@ run_tests() {
   test_version_exact "Range without a versions file keeps its lower bound" "nodejs" "18" "package.json" '{"engines":{"node":">=18"}}'
   export LYNGPACKS_VERSIONS_FILE="$TEST_DIR/versions.json"
   test_version_exact "Java distribution prefix" "java" "21" "system.properties" 'java.runtime.version=zulu-21\n'
+  test_version_exact ".NET SDK pin stays exact" "dotnet" "8.0.404" "global.json" '{"sdk":{"version":"8.0.404"}}'
+  test_version_exact ".NET SDK pin uses the runtime line" "dotnet-runtime" "8.0" "global.json" '{"sdk":{"version":"8.0.404"}}'
+  test_version_exact ".NET preview SDK uses the runtime line" "dotnet-runtime" "10.0" "global.json" '{"sdk":{"version":"10.0.100-rc.1.25451.107"}}'
+  test_version_exact ".NET runtime follows an older target framework" "dotnet-runtime" "8.0" "global.json" '{"sdk":{"version":"10.0.100"}}' "a.csproj" '<TargetFramework>net8.0</TargetFramework>'
+  test_version_exact ".NET rollForward within a line" "dotnet" "8.0" "global.json" '{"sdk":{"version":"8.0.110","rollForward":"latestFeature"}}'
+  test_version_exact ".NET rollForward across majors reaches the target framework" "dotnet" "10.0" "global.json" '{"sdk":{"version":"8.0.110","rollForward":"latestMajor"}}' "a.csproj" '<TargetFramework>net10.0</TargetFramework>'
+  test_version_exact ".NET ignores .NET Framework targets" "dotnet" "8.0" "a.csproj" '<TargetFrameworks>net8.0;net472</TargetFrameworks>'
+  test_version_exact ".NET compares target frameworks numerically" "dotnet" "10.0" "a.csproj" '<TargetFrameworks>net10.0;net9.0</TargetFrameworks>'
+  test_version_exact ".NET target framework from Directory.Build.props" "dotnet" "8.0" "Directory.Build.props" '<TargetFramework>net8.0</TargetFramework>' "a.csproj" '<Project Sdk="Microsoft.NET.Sdk.Web"/>'
+  test_version_exact ".NET conditional target framework in Directory.Build.props" "dotnet" "9.0" "Directory.Build.props" "<TargetFramework Condition=\"'\$(TargetFramework)' == ''\">net9.0</TargetFramework>" "a.csproj" '<Project/>'
+  test_version_exact ".NET project beats Directory.Build.props" "dotnet" "9.0" "Directory.Build.props" '<TargetFramework>net10.0</TargetFramework>' "a.csproj" '<TargetFramework>net9.0</TargetFramework>'
+  mkdir -p "$TEST_DIR/dotnet-nested/src/Web"
+  echo '<TargetFramework>net8.0</TargetFramework>' > "$TEST_DIR/dotnet-nested/Directory.Build.props"
+  echo '<Project/>' > "$TEST_DIR/dotnet-nested/src/Web/Web.csproj"
+  test_version_detect ".NET Directory.Build.props above a nested project" "$TEST_DIR/dotnet-nested" "dotnet" "^8.0$"
   test_version_exact "Ruby version from Gemfile file directive" "ruby" "3.3.1" "Gemfile" 'ruby file: ".tool-versions"\n' ".tool-versions" 'nodejs 20.11.0\nruby 3.3.1\n'
 }
 

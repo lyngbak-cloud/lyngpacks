@@ -534,9 +534,37 @@ detect_java_version() {
   return 0
 }
 
+dotnet_target_framework() {
+  local pattern="$1" file="$2"
+  grep -E "$pattern" "$file" 2>/dev/null | sed -E 's/.*<TargetFrameworks?[^>]*>([^<]+).*/\1/' | tr -d '[:space:]'
+}
+
+dotnet_highest_target_framework() {
+  local proj_file dir value tf v highest_version=""
+  while IFS= read -r proj_file; do
+    [ -z "$proj_file" ] && continue
+    value=$(dotnet_target_framework '<TargetFrameworks?>' "$proj_file")
+    dir=$(dirname "$proj_file")
+    while [ -z "$value" ]; do
+      value=$(dotnet_target_framework '<TargetFrameworks?( [^>]*)?>' "$dir/Directory.Build.props")
+      [ "$dir" != "$BUILD_DIR" ] && [ "$dir" != "." ] && [ "$dir" != "/" ] || break
+      dir=$(dirname "$dir")
+    done
+    # Handle multi-target: net8.0;net9.0 -> extract all, pick highest
+    for tf in $(echo "$value" | tr ';' ' '); do
+      v=$(echo "$tf" | sed -nE 's/^net([0-9]+\.[0-9]+).*/\1/p')
+      [ -n "$v" ] || continue
+      if [ -z "$highest_version" ] || [ "$(version_number "$v")" -gt "$(version_number "$highest_version")" ]; then
+        highest_version="$v"
+      fi
+    done
+  done <<< "$(find "$BUILD_DIR" -maxdepth 3 \( -name '*.csproj' -o -name '*.fsproj' -o -name '*.vbproj' \) 2>/dev/null)"
+  echo "$highest_version"
+}
+
 # Detect .NET version
 detect_dotnet_version() {
-  local version=""
+  local version="" roll_forward target_framework
 
   # Check DOTNET_VERSION environment variable first
   if [ -n "$DOTNET_VERSION" ]; then
@@ -544,12 +572,29 @@ detect_dotnet_version() {
     return 0
   fi
 
+  # Check ALL project files for TargetFramework/TargetFrameworks, pick highest version
+  # This ensures the SDK supports all target frameworks in the solution
+  target_framework=$(dotnet_highest_target_framework)
+
   # Check global.json
   if [ -f "$BUILD_DIR/global.json" ]; then
     version=$(cat "$BUILD_DIR/global.json" | \
       grep -E '"version"[[:space:]]*:' | \
       sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | \
       tr -d '[:space:]')
+    roll_forward=$(sed -nE 's/.*"rollForward"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$BUILD_DIR/global.json")
+
+    case "$version:$roll_forward" in
+      [0-9]*:feature|[0-9]*:latestFeature|[0-9]*:minor|[0-9]*:latestMinor)
+        version=$(echo "$version" | cut -d. -f1,2)
+        ;;
+      [0-9]*:major|[0-9]*:latestMajor)
+        version=$(echo "$version" | cut -d. -f1,2)
+        if [ -n "$target_framework" ] && [ "$(version_number "$target_framework")" -gt "$(version_number "$version")" ]; then
+          version="$target_framework"
+        fi
+        ;;
+    esac
 
     if [ -n "$version" ]; then
       echo "$version"
@@ -557,38 +602,20 @@ detect_dotnet_version() {
     fi
   fi
 
-  # Check ALL project files for TargetFramework/TargetFrameworks, pick highest version
-  # This ensures the SDK supports all target frameworks in the solution
-  local highest_version=""
-  while IFS= read -r proj_file; do
-    [ -z "$proj_file" ] && continue
-    local ver=$(grep -E "<TargetFrameworks?>" "$proj_file" 2>/dev/null | \
-      sed -E 's/.*<TargetFrameworks?>([^<]+).*/\1/' | \
-      tr -d '[:space:]')
-    # Handle multi-target: net8.0;net9.0 -> extract all, pick highest
-    local IFS_BAK="$IFS"
-    IFS=';'
-    for tf in $ver; do
-      local v=$(echo "$tf" | sed -E 's/^net([0-9.]+).*/\1/')
-      if [ -n "$v" ] && [ "$v" != "$tf" ]; then
-        if [ -z "$highest_version" ]; then
-          highest_version="$v"
-        elif printf '%s\n%s\n' "$highest_version" "$v" | sort -t. -k1,1n -k2,2n | tail -1 | grep -q "^${v}$"; then
-          highest_version="$v"
-        fi
-      fi
-    done
-    IFS="$IFS_BAK"
-  done <<< "$(find "$BUILD_DIR" -maxdepth 3 \( -name '*.csproj' -o -name '*.fsproj' -o -name '*.vbproj' \) 2>/dev/null)"
-
-  if [ -n "$highest_version" ]; then
-    echo "$highest_version"
-    return 0
-  fi
-
   # Default version if nothing specified
-  echo "${PREVIOUS_VERSION:-10.0}"
+  echo "${target_framework:-${PREVIOUS_VERSION:-10.0}}"
   return 0
+}
+
+detect_dotnet_runtime_version() {
+  local version line target_framework
+  version=$(detect_dotnet_version | sed -E 's/^([0-9]+\.[0-9]+)\.[0-9]+(-(preview|rc)\..*)?/\1/')
+  line=$(echo "$version" | sed -nE 's/^([0-9]+\.[0-9]+).*/\1/p')
+  target_framework=$(dotnet_highest_target_framework)
+  if [ -n "$line" ] && [ -n "$target_framework" ] && [ "$(version_number "$target_framework")" -lt "$(version_number "$line")" ]; then
+    version="${target_framework}${version#"$line"}"
+  fi
+  echo "$version"
 }
 
 # Detect Rust version
@@ -982,6 +1009,9 @@ case "$LANGUAGE" in
     ;;
   dotnet|.net|.NET|csharp)
     detect_dotnet_version
+    ;;
+  dotnet-runtime)
+    detect_dotnet_runtime_version
     ;;
   *)
     # If no language specified, try to detect all versions
