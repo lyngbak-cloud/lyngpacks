@@ -88,6 +88,7 @@ touch "$TMP/bare/app.csproj"
 USE_CACHE_MOUNTS=false dotnet_generate_builder "$TMP/bare.df" "$TMP/bare" ""
 assert "no tool restore without a manifest" '! grep -q "tool restore" "$TMP/bare.df"'
 
+assert "published wwwroot is merged into the app directory" 'instructions "$TMP/bare.df" | grep "dotnet publish" | grep -qF "cp -R bin/publish/wwwroot ."'
 start_command() {
   RELEASE_LANGUAGE=dotnet "$ROOT_DIR/bin/release" "$1" | sed -n 's/^  web: //p'
 }
