@@ -359,6 +359,7 @@ run_tests() {
   test_version_exact "Python compatible release with three parts" "python" "3.11" "pyproject.toml" '[project]\nrequires-python = "~=3.11.2"\n'
   test_version_exact "Python equality wildcard" "python" "3.12" "pyproject.toml" '[project]\nrequires-python = "==3.12.*"\n'
   test_version_exact "Python range below every line keeps its lower bound" "python" "3.8" "pyproject.toml" '[project]\nrequires-python = ">=3.8,<3.10"\n'
+  test_version_exact "Python runtime.txt comments are ignored" "python" "3.12.4" "runtime.txt" '# pinned\npython-3.12.4 # patch\n'
   test_version_exact "Python Poetry caret" "python" "3.13" "pyproject.toml" '[tool.poetry.dependencies]\npython = "^3.11"\n'
   test_version_exact "PHP single-pipe OR" "php" "8.4" "composer.json" '{"require":{"php":"^7.4|^8.0"}}'
   test_version_exact "PHP double-pipe OR" "php" "8.4" "composer.json" '{"require":{"php":"^8.1 || ^8.2"}}'
@@ -382,6 +383,16 @@ run_tests() {
   test_version_exact "Python uv.lock range keeps the last build's line" "python" "3.12" "uv.lock" 'requires-python = ">=3.11"\n'
   test_version_exact "Python range that excludes the last build's line moves on" "python" "3.13" "pyproject.toml" '[project]\nrequires-python = ">=3.13"\n'
   test_version_exact "Python explicit version beats the last build's line" "python" "3.13" ".python-version" '3.13\n'
+  test_version_exact "Python range that excludes the last build's line with != moves on" "python" "3.13" "pyproject.toml" '[project]\nrequires-python = ">=3.11,!=3.12.*"\n'
+  test_version_exact "Python != on a patch release keeps the line" "python" "3.12" "pyproject.toml" '[project]\nrequires-python = ">=3.11,!=3.12.4"\n'
+  test_version_exact "Python Pipfile version beats the last build's line" "python" "3.11" "Pipfile" '[requires]\npython_version = "3.11"\n'
+  test_version_exact "Python Pipfile full version is preferred" "python" "3.11.9" "Pipfile" "[requires]\npython_version = '3.11'\npython_full_version = '3.11.9'\n"
+  test_version_exact "Python Pipfile wildcard is ignored" "python" "3.12" "Pipfile" '[requires]\npython_version = "*"\n'
+  test_version_exact "Python runtime.txt with only a comment is ignored" "python" "3.12" "runtime.txt" '# none\n'
+  test_version_exact "Python Pipfile.lock version is preferred to Pipfile" "python" "3.13" "Pipfile" '[requires]\npython_version = "3.11"\n' "Pipfile.lock" '{"_meta":{"requires":{"python_version":"3.13"}}}'
+  test_version_exact "Python Pipfile.lock full version is preferred" "python" "3.13.2" "Pipfile" '[requires]\npython_version = "3.11"\n' "Pipfile.lock" '{"_meta":{"requires":{"python_version":"3.13","python_full_version":"3.13.2"}}}'
+  test_version_exact "Python invalid Pipfile.lock falls back to Pipfile" "python" "3.11" "Pipfile" '[requires]\npython_version = "3.11"\n' "Pipfile.lock" 'not json'
+  test_version_exact "Python Pipfile is ignored when pip is used" "python" "3.12" "Pipfile" '[requires]\npython_version = "3.11"\n' "requirements.txt" 'flask\n'
   unset PREVIOUS_VERSION
   test_version_exact "Ruby exact version stays exact" "ruby" "3.3.5" "Gemfile" 'ruby "3.3.5"\n'
 
