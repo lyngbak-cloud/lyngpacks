@@ -249,7 +249,8 @@ go_generate_builder() {
   # Go build environment
   cat >> "$dockerfile" <<EOF
 # Go build environment
-ENV CGO_ENABLED=\${CGO_ENABLED:-${cgo}}
+ARG CGO_ENABLED=${cgo}
+ENV CGO_ENABLED=\$CGO_ENABLED
 ENV GOOS=linux
 ENV GOTOOLCHAIN=$(go_toolchain_setting)
 EOF

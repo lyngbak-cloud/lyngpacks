@@ -132,8 +132,8 @@ assert "ignored, vendored, nested and testdata mains are skipped" '[ "$(go_main_
 assert "bare command in bin gets its path" '[ "$(go_command_path "$CMDS" worker)" = "./bin/worker" ] && [ "$(go_command_path "$ROOT_MAIN" web)" = "./web" ] && [ "$(go_command_path "$ROOT_MAIN" start.sh)" = "./start.sh" ]'
 
 SQLITE=$(go_app sqlite web "require github.com/mattn/go-sqlite3 v1.14.24" .)
-assert "cgo stays off by default" 'grep -qxF "ENV CGO_ENABLED=\${CGO_ENABLED:-0}" "$PLAIN"'
-assert "cgo is on for go-sqlite3" 'grep -qxF "ENV CGO_ENABLED=\${CGO_ENABLED:-1}" "$(gen "$SQLITE" false)"'
+assert "cgo stays off by default" 'grep -qxF "ARG CGO_ENABLED=0" "$PLAIN"'
+assert "cgo is on for go-sqlite3" 'grep -qxF "ARG CGO_ENABLED=1" "$(gen "$SQLITE" false)"'
 assert "go.mod toolchains can be downloaded" 'grep -qx "ENV GOTOOLCHAIN=auto" "$PLAIN"'
 assert "user toolchain setting wins" '[ "$(GOTOOLCHAIN=local go_toolchain_setting)" = local ] && [ "$(BUILD_VARS="{\"BUILD_VAR_GOTOOLCHAIN\":\"go1.24.1\"}" go_toolchain_setting)" = go1.24.1 ]'
 

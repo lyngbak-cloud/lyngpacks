@@ -116,9 +116,6 @@ COPY . .
 ${build_comment}
 RUN ${mounts}${clean_binaries} \\
     && ${build_step} \\
-    && for dir in static public assets templates dist build; do \\
-         if [ -d "\$dir" ]; then cp -r "\$dir" /build/; fi; \\
-       done \\
     && (rm -rf src${clean_target} Cargo.toml Cargo.lock .git .github 2>/dev/null || true)
 
 RUN mkdir -p target && rm -rf target/release && mv .cargo-release target/release \\
@@ -134,6 +131,7 @@ rust_runtime_packages() {
   local build_dir="$1" packages=""
   grep -q '^name = "pq-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="libpq5"
   grep -q '^name = "mysqlclient-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="$packages libmariadb3"
+  grep -q '^name = "libsqlite3-sys"$' "$build_dir/Cargo.lock" 2>/dev/null && packages="$packages libsqlite3-0"
   echo "${packages# }"
 }
 

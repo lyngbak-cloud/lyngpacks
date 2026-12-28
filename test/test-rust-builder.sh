@@ -109,12 +109,13 @@ rust_run renamed old-name "hello"
 assert "outdated Procfile name still starts the app" '[ "$(cat "$TMP/renamed/target/release/old-name")" = hello ] && [ "$(cat "$TMP/renamed/app")" = hello ]'
 rust_run appdir "" "hello"
 assert "app directory keeps working" '[ "$(cat "$TMP/appdir/app/hello")" = hello ] && [ "$(cat "$TMP/appdir/target/release/hello")" = hello ]'
+assert "source directories are not copied onto themselves" '! grep -q "cp -r" "$TMP/mounts.i"'
 assert "a build without binaries fails" '! rust_run nobin "" "" >/dev/null 2>&1'
 assert "web binary is read from the command" '[ "$(rust_web_binary "RUST_LOG=info ./target/release/api --port 1")" = api ] && [ -z "$(rust_web_binary "./app")" ]'
 
 assert "no runtime packages by default" '[ -z "$(rust_runtime_packages "$TMP/ws")" ]'
-printf '[[package]]\nname = "mysqlclient-sys"\n\n[[package]]\nname = "pq-sys"\n' > "$TMP/ws/Cargo.lock"
-assert "database client libraries come from Cargo.lock" '[ "$(rust_runtime_packages "$TMP/ws")" = "libpq5 libmariadb3" ]'
+printf '[[package]]\nname = "mysqlclient-sys"\n\n[[package]]\nname = "pq-sys"\n\n[[package]]\nname = "libsqlite3-sys"\n' > "$TMP/ws/Cargo.lock"
+assert "database client libraries come from Cargo.lock" '[ "$(rust_runtime_packages "$TMP/ws")" = "libpq5 libmariadb3 libsqlite3-0" ]'
 
 RUSTUP_TOOLCHAIN=nightly USE_CACHE_MOUNTS=true rust_generate_builder "$TMP/nightly" "$TMP/ws" "" >/dev/null
 assert "channel from the environment is installed" 'grep -qx "ENV RUSTUP_TOOLCHAIN=nightly" "$TMP/nightly" && grep -qx "RUN cargo --version" "$TMP/nightly"'

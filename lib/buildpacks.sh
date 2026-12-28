@@ -256,13 +256,15 @@ RUN --mount=type=cache,id=${go_cache_id},target=/go/pkg/mod,sharing=shared \\
     go mod download
 RUN --mount=type=cache,id=${go_cache_id},target=/go/pkg/mod,sharing=shared \\
     --mount=type=cache,target=/root/.cache/go-build,sharing=shared \\
-    CGO_ENABLED=0 go build -o ./bin/app ./...
+    export CGO_ENABLED=0; mains=\$(go list -find -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' ./...) || exit 1; set -- \$mains; \\
+    case \$# in 0) ;; 1) go build -o ./bin/app "\$1" ;; *) mkdir -p bin && go build -o ./bin/ "\$@" ;; esac
 EOF
         else
           cat >> "$dockerfile" <<'EOF'
 # Build: Go dependencies and binary
 RUN go mod download
-RUN CGO_ENABLED=0 go build -o ./bin/app ./...
+RUN export CGO_ENABLED=0; mains=$(go list -find -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' ./...) || exit 1; set -- $mains; \
+    case $# in 0) ;; 1) go build -o ./bin/app "$1" ;; *) mkdir -p bin && go build -o ./bin/ "$@" ;; esac
 EOF
         fi
       fi
