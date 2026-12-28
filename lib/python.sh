@@ -128,6 +128,17 @@ python_needs_full_source() {
   esac
 }
 
+python_retry_with_compiler() {
+  local install="$1"
+  cat <<EOF
+{ { ${install}; } || { ! command -v gcc >/dev/null \\
+    && echo "Install failed. Trying again with a C compiler." >&2 \\
+    && apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config \\
+    && rm -rf /var/lib/apt/lists/* \\
+    && ${install}; }; }
+EOF
+}
+
 # Generate builder stage for Python
 # Args: dockerfile_path, build_dir, build_command
 python_generate_builder() {
@@ -215,6 +226,11 @@ EOF
         install="pip install ."
         ;;
     esac
+  fi
+
+  if [ "$is_dhi" = "true" ]; then
+    install=$(python_retry_with_compiler "$install")
+    [ -z "$finish" ] || finish=$(python_retry_with_compiler "$finish")
   fi
 
   # Python-optimized layer caching: copy requirements first, pip install, then copy rest
